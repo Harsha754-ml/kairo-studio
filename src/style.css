@@ -8,3 +8,18 @@ header{height:56px;background:#191c18}.brand{width:204px;padding:0 17px}.workspa
 .tool-help{font-size:10px;line-height:1.5;color:#aab0a1;margin-top:14px}
 .effect-add{margin-top:10px;background:#d8ff36;color:#161810;border:0;padding:7px 10px;font-size:11px}.effect-row{border-bottom:1px solid #343731;padding:14px 0}.effect-head{display:flex;align-items:center;gap:5px;font-size:11px;text-transform:capitalize}.effect-head label{flex:1}.effect-head input{accent-color:#d8ff36}.effect-head button{background:#292d25;border:0;color:#ddd;padding:4px 6px}.effect-head button:disabled{opacity:.3}
 .tool-guide{margin-top:16px;color:#c6cabf;font-size:11px}.tool-guide summary{cursor:pointer;color:#d8ff36}.tool-guide p{line-height:1.5;color:#aeb4a6;margin:9px 0 0}
+/* Theme the workspace chrome without affecting the artwork SVG. */
+html{background:var(--surface);color:var(--ink)}
+.app{background:var(--surface);color:var(--ink)}
+.app header,.app .left,.app .right,.app .timeline{background:var(--surface-2);color:var(--ink);border-color:var(--border)}
+.app .workspace,.app .left,.app .right,.app .panel-heading,.app .group-title,.app .stage-footer,.app .tool,.app .select-label select{border-color:var(--border)}
+.app main{background:var(--surface)}
+.app .brand,.app .project,.app .panel-heading h1,.app .group-title span,.app .control,.app .select-label,.app .color-row,.app .check-row,.app .seed-row,.app .tool-guide,.app .frame{color:var(--ink)}
+.app .side-head,.app .stage-footer,.app .viewport-top,.app .panel-heading small,.app .timeline-info small,.app .project small,.app .tool-help,.app .tool-guide p{color:var(--muted)}
+.app .head-actions button,.app .timeline button{color:var(--ink)}
+.app .head-actions button:hover,.app .timeline button:hover{background:var(--border)}
+.app .head-actions .primary,.app .effect-add{background:var(--accent);color:#111}
+.app .control .number-entry,.app .select-label select,.app .seed-row input,.app .type-input,.app .effect-head button{background:var(--surface);border-color:var(--border);color:var(--ink)}
+.app .preset-name{color:var(--ink)}.app .preset-name small{color:var(--muted)}.app .divider{border-color:var(--border)}
+html,body,.gallery,.gallery-header,.app,.app header,.app .left,.app .right,.app .timeline{transition:background-color .2s,color .2s,border-color .2s}
+@media(prefers-reduced-motion:reduce){html,body,.gallery,.gallery-header,.app,.app header,.app .left,.app .right,.app .timeline{transition:none}}
