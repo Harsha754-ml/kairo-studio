@@ -7,3 +7,4 @@ header{height:56px;background:#191c18}.brand{width:204px;padding:0 17px}.workspa
 .type-input{display:block;width:100%;margin-top:8px;padding:9px;background:#252821;border:1px solid #40443b;color:#e4e6dc}
 .tool-help{font-size:10px;line-height:1.5;color:#aab0a1;margin-top:14px}
 .effect-add{margin-top:10px;background:#d8ff36;color:#161810;border:0;padding:7px 10px;font-size:11px}.effect-row{border-bottom:1px solid #343731;padding:14px 0}.effect-head{display:flex;align-items:center;gap:5px;font-size:11px;text-transform:capitalize}.effect-head label{flex:1}.effect-head input{accent-color:#d8ff36}.effect-head button{background:#292d25;border:0;color:#ddd;padding:4px 6px}.effect-head button:disabled{opacity:.3}
+.tool-guide{margin-top:16px;color:#c6cabf;font-size:11px}.tool-guide summary{cursor:pointer;color:#d8ff36}.tool-guide p{line-height:1.5;color:#aeb4a6;margin:9px 0 0}
