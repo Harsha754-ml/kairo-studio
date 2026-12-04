@@ -7,3 +7,9 @@
 .app .badge,.app .panel-heading h1 span,.app .tool-guide summary,.app .seed-row button{color:var(--accent-text)}
 .app .panel-heading button{color:var(--ink);border-color:var(--border)}
 @media(max-width:650px){.gallery-header{gap:10px}.gallery-header .theme-control{margin-left:auto}.gallery-header .theme-control svg{display:none}.gallery-header .theme-control select{font-size:10px}}
+@font-face{font-family:'Kairo Display';src:url('./assets/kairo-display.woff2') format('woff2');font-style:normal;font-weight:400 900;font-display:swap}
+:root{--mark-orbit:#d9fb38;--mark-glyph:#fff}:root[data-theme=dark]{--mark-glyph:#111;--mark-orbit:#788f00}
+.kairo-mark{display:block;width:32px;height:32px;flex:none;color:var(--ink)}
+.app .kairo-mark{width:28px;height:28px}
+.footer-wordmark{font-family:'Kairo Display',Georgia,serif;font-weight:900;font-optical-sizing:auto;font-size:clamp(70px,22.8vw,350px);letter-spacing:-.06em}
+@media(max-width:650px){.footer-wordmark{font-size:22vw}}

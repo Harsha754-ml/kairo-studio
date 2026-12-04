@@ -1,0 +1,2 @@
+/** Original KAIRO monogram: a geometric K crossed by an orbital path. */
+export function KairoMark(){return <svg className="kairo-mark" viewBox="0 0 48 48" aria-hidden="true" focusable="false"><rect width="48" height="48" rx="2" fill="currentColor"/><ellipse cx="24" cy="24" rx="17" ry="8" transform="rotate(-44 24 24)" fill="none" stroke="var(--mark-orbit)" strokeWidth="1.3"/><path d="M13 11h6v10.5L29.5 11h7.9L25 23.1 38 37h-8.4L19 25.7V37h-6z" fill="var(--mark-glyph)"/></svg>}
