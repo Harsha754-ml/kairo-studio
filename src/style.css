@@ -23,3 +23,8 @@ html{background:var(--surface);color:var(--ink)}
 .app .preset-name{color:var(--ink)}.app .preset-name small{color:var(--muted)}.app .divider{border-color:var(--border)}
 html,body,.gallery,.gallery-header,.app,.app header,.app .left,.app .right,.app .timeline{transition:background-color .2s,color .2s,border-color .2s}
 @media(prefers-reduced-motion:reduce){html,body,.gallery,.gallery-header,.app,.app header,.app .left,.app .right,.app .timeline{transition:none}}
+.transport{gap:6px;overflow-x:auto}.transport label{font-size:10px;color:var(--muted);white-space:nowrap}.transport label input,.transport label select{width:54px;background:var(--surface);color:var(--ink);border:1px solid var(--border);padding:5px;font-size:11px}.transport label select{width:70px}.transport button{white-space:nowrap}.transport>input[type=range]{min-width:100px}
+
+.transport{height:auto;min-height:65px;padding:8px 12px;flex-wrap:wrap;overflow:visible}.transport>input[type=range]{flex:1 1 140px}.transport label{display:inline-flex;align-items:center;gap:3px}
+
+.work-area{flex-basis:100%;font-size:11px;color:var(--muted)}.work-area summary{cursor:pointer;list-style:none}.work-area summary::before{content:"▸ ";color:var(--ink)}.work-area[open] summary::before{content:"▾ "}.work-area>div{display:flex;align-items:center;flex-wrap:wrap;gap:10px;padding-top:8px}.work-area>div label{display:flex;align-items:center;gap:5px}.work-area>div label input{width:70px}.work-area button{border:1px solid var(--border);background:var(--surface);padding:5px}.work-area small{font-size:10px}
