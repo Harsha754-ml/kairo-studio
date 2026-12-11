@@ -1,3 +1,4 @@
+import {applyTracks,type Tracks} from './keyframes';
 import {compositionTime,type RangeMode} from './exportTiming';
 import {BufferTarget,CanvasSource,Output,Mp4OutputFormat,WebMOutputFormat,Quality,canEncodeVideo} from 'mediabunny';
 import type {Params} from './model';
@@ -10,8 +11,8 @@ export async function supportedVideoCodec(format:'mp4'|'webm',width:number,heigh
  }
  return null;
 }
-export async function renderVideo(options:{format:'mp4'|'webm';codec:Codec;width:number;height:number;fps:number;duration:number;rangeStart:number;rangeEnd:number;rangeMode:RangeMode;bitrate:number;params:Params;raster?:Raster;draw:(p:Params,time:number,raster?:Raster)=>string;wrap:(svg:string)=>string;signal:AbortSignal;progress:(current:number,total:number)=>void}){
- const {format,codec,width,height,fps,duration,rangeStart,rangeEnd,rangeMode,bitrate,params,raster,draw,wrap,signal,progress}=options;
+export async function renderVideo(options:{format:'mp4'|'webm';codec:Codec;width:number;height:number;fps:number;duration:number;rangeStart:number;rangeEnd:number;rangeMode:RangeMode;bitrate:number;params:Params;tracks:Tracks;raster?:Raster;draw:(p:Params,time:number,raster?:Raster)=>string;wrap:(svg:string)=>string;signal:AbortSignal;progress:(current:number,total:number)=>void}){
+ const {format,codec,width,height,fps,duration,rangeStart,rangeEnd,rangeMode,bitrate,params,tracks,raster,draw,wrap,signal,progress}=options;
  const canvas=document.createElement('canvas');canvas.width=width;canvas.height=height;
  const ctx=canvas.getContext('2d',{alpha:false});if(!ctx)throw Error('Unable to create the video canvas.');
  const target=new BufferTarget();const output=new Output({format:format==='mp4'?new Mp4OutputFormat():new WebMOutputFormat(),target});
@@ -21,7 +22,7 @@ export async function renderVideo(options:{format:'mp4'|'webm';codec:Codec;width
   await output.start();
   for(let i=0;i<total;i++){
    if(signal.aborted)throw new DOMException('Export cancelled.','AbortError');
-   const svg=wrap(draw(params,compositionTime(i,fps,rangeStart,rangeEnd,total,rangeMode)*params.speed,raster));
+   const time=compositionTime(i,fps,rangeStart,rangeEnd,total,rangeMode);const svg=wrap(draw(applyTracks(params,tracks,time),time*params.speed,raster));
    const url=URL.createObjectURL(new Blob([svg],{type:'image/svg+xml'}));
    try{const image=new Image();await new Promise<void>((resolve,reject)=>{image.onload=()=>resolve();image.onerror=()=>reject(Error('A video frame could not be rendered.'));image.src=url});ctx.drawImage(image,0,0,width,height)}finally{URL.revokeObjectURL(url)}
    if(signal.aborted)throw new DOMException('Export cancelled.','AbortError');

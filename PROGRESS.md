@@ -57,3 +57,6 @@ Added range start/end and explicit repeat, ping-pong, freeze and stretch timing.
 
 ### Timeline work area
 Added collapsible in/out controls, locally persisted bounds and range-constrained playback with loop, once and ping-pong support. Browser tested a 1–2 second work area at 60 fps, play-once stopping on frame 119, restoration after reload, and inherited export range. The export duration now defaults to the selected work-area length. Still missing: independently scheduled renderer, resizable timeline, zoom/pan, keyframes and all later motion milestones, plus unfinished export features listed above.
+
+### Numeric keyframe slice
+FORM and WAVE numeric parameters now support add/update and remove keyframes, linear/hold/ease-in-out tracks, local persistence and track navigation. The same evaluation runs in the editor, still preview, video and PNG-sequence renderer. Browser verification created two FORM keys, confirmed distinct intermediate artwork and matching export-preview geometry, restored tracks on reload, and exported 12 WAVE PNG frames with intrinsic animation speed zero; first and last frames differed. Track undo/redo, drag editing, Auto Key, graph editor, vector/color tracks, other instruments and modifier system remain incomplete, along with the unfinished export features and milestone A scheduler.
