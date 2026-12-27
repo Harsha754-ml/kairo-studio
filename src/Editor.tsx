@@ -1,14 +1,1167 @@
-import {animatableKeys,applyTracks,readTracks,type AnimKey,type Ease,type Tracks} from './keyframes';
-import {setExportSnapshot} from './exportSnapshot';
-import {advanceWorkFrame, readTransport} from './motionClock';
-import {KairoMark} from './KairoMark';
-import React,{useEffect,useMemo,useRef,useState} from 'react';import{loadRenderer}from'./renderer';import{ThemeControl}from'./ThemeControl';import{tools,routeFor,toolHelp}from'./registry';import type {Raster} from './ditherArt';import{defaults,Params,presets,schema}from'./model';import{save,restoreParams,useStore}from'./store';import './style.css';
-let sessionRaster:Raster|undefined;
-export default function Editor({toolId,navigate}:{toolId:Params['tool'];navigate:(path:string)=>void}){const {p,set,undo,redo,load}=useStore();const [playing,play]=useState(false),[frame,frameSet]=useState(0),[notice,notify]=useState(''),[tab,tabSet]=useState<'tools'|'presets'>('presets');const [tracks,setTracks]=useState<Tracks>(()=>readTracks(toolId));useEffect(()=>{try{localStorage.setItem(`kairo.tracks.${toolId}`,JSON.stringify(tracks))}catch{notify('Could not save animation tracks.')}},[tracks,toolId]);const initialTransport=useRef(readTransport()).current;const [fps,setFps]=useState(initialTransport.fps),[duration,setDuration]=useState(initialTransport.duration),[loop,setLoop]=useState<'loop'|'once'|'pingpong'>(initialTransport.loop),[playbackRate,setPlaybackRate]=useState(initialTransport.rate),[reverse,setReverse]=useState(false),[workStart,setWorkStart]=useState(initialTransport.workStart),[workEnd,setWorkEnd]=useState(initialTransport.workEnd);const direction=useRef(1);const staticTool=['DITHER','HALFTONE','DISTORT','FRACTAL','REACTION','CHROMA'].includes(p.tool);useEffect(()=>{try{localStorage.setItem('kairo.transport',JSON.stringify({fps,duration,loop,rate:playbackRate,workStart,workEnd}))}catch{}},[fps,duration,loop,playbackRate,workStart,workEnd]);const [raster,setRaster]=useState<Raster|undefined>(()=>sessionRaster);const [effectToAdd,chooseEffect]=useState<Params['effects'][number]['kind']>('blur');const [ready,readySet]=useState(false);const [saveStatus,setSaveStatus]=useState<'loading'|'saving'|'saved'|'error'>('loading');const dirty=useRef(false);const time=frame/fps*p.speed;const [renderer,setRenderer]=useState<{tool:Params['tool'];draw:Awaited<ReturnType<typeof loadRenderer>>}|null>(null);useEffect(()=>{let active=true;loadRenderer(p.tool).then(draw=>{if(active)setRenderer({tool:p.tool,draw})}).catch(()=>notify('Could not load the rendering engine.'));return()=>{active=false}},[p.tool]);const svg=useMemo(()=>renderer?.tool===p.tool?renderer.draw(applyTracks(p,tracks,frame/fps),time,raster):'',[renderer,p,time,raster,tracks,frame,fps]);const svgRef=useRef(svg);svgRef.current=svg;const presetCards=useMemo(()=>tab==='presets'&&renderer?.tool===p.tool?presets.filter(x=>x.tool===p.tool).map(x=>({...x,preview:renderer!.draw({...defaults,...x.patch,tool:x.tool},0,raster)})):[],[p.tool,raster,tab,renderer]);
-const latest=useRef(p);latest.current=p;const wasReady=useRef(false);useEffect(()=>{let active=true;restoreParams(toolId).then(r=>{if(!active)return;const first=presets.find(x=>x.tool===toolId);load(r?.data??{...defaults,...first?.patch,tool:toolId})}).catch(()=>{if(active){notify('Could not restore local project.');setSaveStatus('error')}}).finally(()=>{if(active){readySet(true);wasReady.current=true}});return()=>{active=false;if(wasReady.current)void save(latest.current).catch(()=>{})}},[load,toolId]);useEffect(()=>{if(!ready)return;dirty.current=true;setSaveStatus('saving');let active=true;const t=setTimeout(()=>save(p).then(()=>{if(active){dirty.current=false;setSaveStatus('saved')}}).catch(()=>{if(active){setSaveStatus('error');notify('Local save failed. Check browser storage.')}}),500);return()=>{active=false;clearTimeout(t)}},[p,ready]);useEffect(()=>{const warn=(e:BeforeUnloadEvent)=>{if(dirty.current){e.preventDefault();e.returnValue=''}};window.addEventListener('beforeunload',warn);return()=>window.removeEventListener('beforeunload',warn)},[]);useEffect(()=>{if(!playing||staticTool)return;let id=0,last=performance.now(),acc=0;const tick=(now:number)=>{acc+=Math.min(Math.max(0,now-last),250)*playbackRate;last=now;const interval=1000/fps;if(acc>=interval){const steps=Math.floor(acc/interval);acc-=steps*interval;frameSet(f=>{const end=Math.min(Math.round(duration*fps)-1,Math.max(1,Math.round(workEnd*fps)-1));const start=Math.min(end-1,Math.max(0,Math.round(workStart*fps)));const result=advanceWorkFrame(f,steps,start,end,loop,direction.current);direction.current=result.direction;if(result.stopped)queueMicrotask(()=>play(false));return result.frame})}id=requestAnimationFrame(tick)};id=requestAnimationFrame(tick);return()=>cancelAnimationFrame(id)},[playing,playbackRate,fps,duration,loop,staticTool,workStart,workEnd]);
-const select=(tool:Params['tool'])=>{if(['DITHER','HALFTONE','DISTORT','FRACTAL','REACTION','CHROMA'].includes(tool))play(false);const first=presets.find(x=>x.tool===tool);set({...defaults,...first?.patch,tool});frameSet(0)};const randomize=()=>{const options=presets.filter(x=>x.tool===p.tool);const chosen=options[Math.floor(Math.random()*options.length)];set({...defaults,...chosen.patch,tool:p.tool,seed:Math.floor(Math.random()*100000),rotation:Math.floor(Math.random()*36)*10});frameSet(0)};
-const range=(key:keyof Params,label:string,min:number,max:number,step=1)=>{const eligible=(p.tool==='FORM'||p.tool==='WAVE')&&animatableKeys.includes(key as AnimKey);const track=tracks.find(t=>t.key===key);const keyTime=Math.round(frame/fps*1000000)/1000000;const here=track?.keys.some(k=>Math.abs(k.time-keyTime)<0.000001);return <div className="control"><label><span>{label}<input className="number-entry" aria-label={`${label} value`} type="number" min={min} max={max} step={step} value={p[key] as number} onChange={e=>{const v=Number(e.target.value);if(Number.isFinite(v)&&v>=min&&v<=max)set({[key]:v})}}/></span><input aria-label={label} type="range" min={min} max={max} step={step} value={p[key] as number} onChange={e=>set({[key]:Number(e.target.value)})}/></label>{eligible&&<div className="key-actions"><button aria-label={`Add or update ${label} keyframe`} title="Add or update a keyframe at the playhead using the base value" onClick={()=>{const item={time:keyTime,value:Number(p[key])};setTracks(old=>{const current=old.find(t=>t.key===key);const keys=[...(current?.keys??[]).filter(k=>Math.abs(k.time-keyTime)>=0.000001),item].sort((a,b)=>a.time-b.time);return [...old.filter(t=>t.key!==key),{key:key as AnimKey,ease:current?.ease??'linear',keys}]})}}>{here?'◆':'◇'} Keyframe</button>{track&&<button aria-label={`Clear ${label} animation`} onClick={()=>setTracks(old=>old.filter(t=>t.key!==key))}>Clear track</button>}</div>}</div>};
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { applyTracks, readTracks, type Tracks } from './keyframes';
+import { setExportSnapshot } from './exportSnapshot';
+import { advanceWorkFrame, readTransport } from './motionClock';
+import { KairoMark } from './KairoMark';
+import { loadRenderer } from './renderer';
+import { ThemeControl } from './ThemeControl';
+import { routeFor, tools } from './registry';
+import type { Raster } from './ditherArt';
+import { defaults, presets, type EffectKind, type Params } from './model';
+import {
+  exportProjectJson,
+  importProjectJson,
+  loadUserPresets,
+  restoreParams,
+  save,
+  saveUserPresets,
+  useStore,
+  type UserPreset,
+} from './store';
+import { CanvasStage, type CanvasStageHandle } from './components/CanvasStage';
+import { Inspector } from './components/Inspector';
+import { hasLiveEngine, INTERACTIVE_TOOLS } from './engine/liveRegistry';
+import type { QualityLevel, RenderDiagnostics } from './engine/types';
+import {
+  IconActivity,
+  IconBack,
+  IconClose,
+  IconCopy,
+  IconEdit,
+  IconExport,
+  IconFit,
+  IconHeart,
+  IconImport,
+  IconKeyboard,
+  IconMaximize,
+  IconMinimize,
+  IconPause,
+  IconPlay,
+  IconRedo,
+  IconReset,
+  IconSave,
+  IconShuffle,
+  IconSidebarLeft,
+  IconSidebarRight,
+  IconStepBack,
+  IconStepForward,
+  IconToEnd,
+  IconToStart,
+  IconTrash,
+  IconUndo,
+  IconZoomIn,
+  IconZoomOut,
+} from './components/Icons';
+import './style.css';
 
-if(!ready||p.tool!==toolId||renderer?.tool!==toolId)return <div className="editor-loading">Opening {toolId}…</div>;return <div className="app"><header><button className="editor-back" onClick={()=>navigate(import.meta.env.BASE_URL)}>← Laboratory</button><div className="brand"><KairoMark/><strong>KAIRO</strong><small>STUDIO</small></div><label className="tool-switch"><span className="sr-only">Switch tool</span><select aria-label="Switch tool" value={toolId} onChange={e=>navigate(routeFor(e.target.value as Params['tool']))}>{tools.map(t=><option key={t.id} value={t.id}>{t.name}</option>)}</select></label><div className="project"><span className="dot"/> Untitled composition <small> / {saveStatus==='saved'?'saved locally':saveStatus==='saving'?'saving…':saveStatus==='error'?'save failed':'loading…'}</small></div><ThemeControl/><div className="head-actions"><button onClick={undo} title="Undo">↶</button><button onClick={redo} title="Redo">↷</button><span className="divider"/><button onClick={randomize} title="Choose a curated variation">Shuffle composition</button><button className="primary" onClick={()=>{play(false);setExportSnapshot({params:structuredClone(p),tracks:structuredClone(tracks),raster,frame,fps,duration,workStart,workEnd});navigate(`${routeFor(toolId)}/export`)}}>Export ↗</button></div></header><div className="workspace"><aside className="left"><div className="side-head"><span>PRESETS / {p.tool}</span><span>{presetCards.length}</span></div><div className="preset-list">{presetCards.map((x,i)=><button key={x.name} onClick={()=>{set({...defaults,...x.patch,tool:x.tool});frameSet(0)}}><span className="preset-preview" dangerouslySetInnerHTML={{__html:x.preview}}/><span className="preset-name"><small>{String(i+1).padStart(2,'0')} / {x.tool}</small>{x.name}</span></button>)}</div></aside><main><div className="viewport-top"><div><span className="badge">{p.tool}</span><span> {p.tool==='FORM'?'Procedural geometry':p.tool==='WAVE'?'Mathematical patterns':p.tool==='TYPE'?'Kinetic typography':p.tool==='GRID'?'Geometric patterns':p.tool==='FLOW'?'Particle fields':p.tool==='DITHER'?'Image dithering':p.tool==='HALFTONE'?'Print screening':p.tool==='DISTORT'?'Image warping':p.tool==='FRACTAL'?'Complex plane':p.tool==='VORONOI'?'Cellular geometry':p.tool==='SWARM'?'Flocking simulation':p.tool==='LIQUID'?'Metaball contours':p.tool==='REACTION'?'Reaction diffusion':'GPU effect stack'}</span></div><span>CANVAS / 1000 × 1000</span></div><div className="stage"><div className="canvas-wrap" dangerouslySetInnerHTML={{__html:svg}}/></div><div className="stage-footer"><span><i/> LIVE CANVAS</span><span>1000 × 1000 &nbsp; · &nbsp; {p.tool==='CHROMA'?'GPU PREVIEW':'SVG PREVIEW'}</span><span>FIT TO VIEW</span></div><div className="timeline transport"><button className="play" disabled={staticTool} onClick={()=>{if(!playing){const end=Math.min(Math.round(duration*fps)-1,Math.max(1,Math.round(workEnd*fps)-1));const start=Math.min(end-1,Math.max(0,Math.round(workStart*fps)));if(frame<start||frame>end)frameSet(direction.current>0?start:end);else if(loop==='once'&&((direction.current>0&&frame>=end)||(direction.current<0&&frame<=start)))frameSet(direction.current>0?start:end)}play(!playing)}} aria-label={playing?'Pause':'Play'}>{playing?'Ⅱ':'▶'}</button><button disabled={staticTool} onClick={()=>{play(false);frameSet(0)}} aria-label="Go to start">|◀</button><button disabled={staticTool} onClick={()=>{play(false);frameSet(f=>Math.max(0,f-1))}} aria-label="Previous frame">‹</button><input aria-label="Seek frame" disabled={['DITHER','HALFTONE','DISTORT','FRACTAL','REACTION','CHROMA'].includes(p.tool)} type="range" min="0" max={Math.max(1,Math.round(duration*fps)-1)} value={frame} onChange={e=>frameSet(Number(e.target.value))}/><button disabled={staticTool} onClick={()=>{play(false);frameSet(f=>Math.min(Math.round(duration*fps)-1,f+1))}} aria-label="Next frame">›</button><button disabled={staticTool} onClick={()=>{play(false);frameSet(Math.round(duration*fps)-1)}} aria-label="Go to end">▶|</button><label>Frame <input aria-label="Current frame" disabled={staticTool} type="number" min="0" max={Math.round(duration*fps)-1} value={frame} onChange={e=>frameSet(Math.max(0,Math.min(Math.round(duration*fps)-1,Number(e.target.value))))}/></label><label>Time <input aria-label="Current time in seconds" disabled={staticTool} type="number" min="0" max={duration} step={1/fps} value={Number((frame/fps).toFixed(3))} onChange={e=>frameSet(Math.max(0,Math.min(Math.round(duration*fps)-1,Math.round(Number(e.target.value)*fps))))}/></label><label>FPS <select aria-label="Frame rate" value={fps} onChange={e=>{const next=Number(e.target.value);frameSet(f=>Math.min(Math.round(duration*next)-1,Math.round(f/fps*next)));setWorkEnd(end=>Math.max(end,2/next));setWorkStart(start=>Math.min(start,Math.max(0,workEnd-2/next)));setFps(next)}}><option>24</option><option>30</option><option>60</option></select></label><label>Seconds <input aria-label="Duration in seconds" type="number" min="1" max="60" value={duration} onChange={e=>{const v=Number(e.target.value);if(v>=1&&v<=60){setDuration(v);setWorkEnd(end=>end===duration?v:Math.min(end,v));setWorkStart(start=>Math.min(start,Math.max(0,v-2/fps)));frameSet(f=>Math.min(f,Math.round(v*fps)-1))}}}/></label><label>Speed <select aria-label="Playback speed" value={playbackRate} onChange={e=>setPlaybackRate(Number(e.target.value))}><option value="0.5">0.5×</option><option value="1">1×</option><option value="2">2×</option></select></label><label>Direction <select aria-label="Playback direction" value={reverse?"reverse":"forward"} onChange={e=>{const r=e.target.value==="reverse";setReverse(r);direction.current=r?-1:1}}><option value="forward">Forward</option><option value="reverse">Reverse</option></select></label><label>Loop <select aria-label="Playback mode" value={loop} onChange={e=>{direction.current=reverse?-1:1;setLoop(e.target.value as typeof loop)}}><option value="loop">Loop</option><option value="once">Once</option><option value="pingpong">Ping-pong</option></select></label><details className="work-area"><summary>Work area · {workStart.toFixed(2)}–{workEnd.toFixed(2)} s</summary><div><label>In (seconds)<input aria-label="Work area in" type="number" min="0" max={workEnd-2/fps} step={1/fps} value={workStart} onChange={e=>{const v=Number(e.target.value);if(Number.isFinite(v)&&v>=0&&v<=workEnd-2/fps)setWorkStart(v)}}/></label><label>Out (seconds)<input aria-label="Work area out" type="number" min={workStart+2/fps} max={duration} step={1/fps} value={workEnd} onChange={e=>{const v=Number(e.target.value);if(Number.isFinite(v)&&v>=workStart+2/fps&&v<=duration)setWorkEnd(v)}}/></label><button onClick={()=>{setWorkStart(0);setWorkEnd(duration)}}>Full composition</button><small>Playback loops within this range. The out point is exclusive.</small></div></details></div></main><aside className="right"><div className="panel-heading"><div><small>PARAMETERS</small><h1>{p.tool === 'FORM'?'Form':p.tool==='WAVE'?'Wave':p.tool==='TYPE'?'Type':p.tool==='GRID'?'Grid':p.tool==='FLOW'?'Flow':p.tool==='DITHER'?'Dither':p.tool==='HALFTONE'?'Halftone':p.tool==='DISTORT'?'Distort':p.tool==='FRACTAL'?'Fractal':p.tool==='VORONOI'?'Voronoi':p.tool==='SWARM'?'Swarm':p.tool==='LIQUID'?'Liquid':p.tool==='REACTION'?'Reaction':'Chroma'} <span>↗</span></h1></div><button onClick={()=>set({...defaults,tool:p.tool})}>Reset</button></div><div className="controls">{(p.tool==='FORM'||p.tool==='WAVE')&&<details className="animation-tracks"><summary>Animation tracks ({tracks.length})</summary><p>Controls edit base values. Set a value and add a keyframe at the current playhead. Tracks override base values during playback and export.</p>{tracks.map(track=><div className="animation-track" key={track.key}><strong>{track.key}</strong><label>Interpolation <select aria-label={`${track.key} interpolation`} value={track.ease} onChange={e=>setTracks(old=>old.map(t=>t.key===track.key?{...t,ease:e.target.value as Ease}:t))}><option value="linear">Linear</option><option value="hold">Hold</option><option value="ease-in-out">Ease in-out</option></select></label>{track.keys.map(k=><div className="animation-key" key={k.time}><button onClick={()=>{play(false);frameSet(Math.min(Math.round(duration*fps)-1,Math.round(k.time*fps)))}}>{k.time.toFixed(2)} s · {Number(k.value.toFixed(2))}</button><button aria-label={`Remove ${track.key} keyframe at ${k.time} seconds`} onClick={()=>setTracks(old=>old.flatMap(t=>{if(t.key!==track.key)return [t];const keys=t.keys.filter(item=>item.time!==k.time);return keys.length?[{...t,keys}]:[]}))}>×</button></div>)}</div>)}</details>}<details className="tool-guide"><summary>About this instrument</summary><p>{toolHelp[p.tool]}</p></details><div className="group-title">01 <span>COMPOSITION</span></div>{p.tool==='REACTION'?<><label className="select-label">Initial seeds<select value={p.reactionMode} onChange={e=>set({reactionMode:e.target.value as Params['reactionMode']})}><option value="spots">Sparse</option><option value="stripes">Scattered</option><option value="coral">Dense</option></select></label>{range('feed','Feed rate',.01,.08,.0001)}{range('kill','Kill rate',.03,.075,.0001)}{range('count','Simulation steps × 15',3,120)}<label className="seed-row">Seed<input type="number" min="0" max="99999" value={p.seed} onChange={e=>set({seed:Number(e.target.value)})}/><button onClick={()=>set({seed:Math.floor(Math.random()*100000)})}>Shuffle</button></label><p className="tool-help">Gray–Scott reaction diffusion on a 64 × 64 CPU grid. Change steps to evolve the pattern.</p></>:p.tool==='LIQUID'?<><label className="select-label">Style<select value={p.liquidMode} onChange={e=>set({liquidMode:e.target.value as Params['liquidMode']})}><option value="contours">Contours</option><option value="bands">Bold bands</option><option value="solid">Solid islands</option></select></label>{range('count','Sources',3,12)}{range('size','Source radius',2,180)}{p.liquidMode!=='solid'&&range('layers','Contour levels',1,12)}{range('distortion','Motion amount',0,100)}<label className="seed-row">Seed<input type="number" min="0" max="99999" value={p.seed} onChange={e=>set({seed:Number(e.target.value)})}/><button onClick={()=>set({seed:Math.floor(Math.random()*100000)})}>Shuffle</button></label><p className="tool-help">Metaball fields; an artistic effect, not a fluid simulation.</p></>:p.tool==='SWARM'?<><label className="select-label">Behavior<select value={p.swarmMode} onChange={e=>set({swarmMode:e.target.value as Params['swarmMode']})}><option value="flock">Flock</option><option value="orbit">Orbit</option><option value="disperse">Disperse</option></select></label>{range('count','Boids',3,80)}{range('amplitude','Neighbor radius',0,180)}{range('variation','Alignment',0,100)}{range('distortion','Separation',0,100)}<label className="seed-row">Seed<input type="number" min="0" max="99999" value={p.seed} onChange={e=>set({seed:Number(e.target.value)})}/><button onClick={()=>set({seed:Math.floor(Math.random()*100000)})}>Shuffle</button></label><p className="tool-help">Deterministic replay; animation restarts at the end of the timeline.</p></>:p.tool==='VORONOI'?<><label className="select-label">Style<select value={p.cellMode} onChange={e=>set({cellMode:e.target.value as Params['cellMode']})}><option value="cells">Cell boundaries</option><option value="rings">Inset contours</option><option value="mosaic">Mosaic</option></select></label>{range('count','Sites',3,120)}{p.cellMode==='rings'&&range('layers','Contours',1,12)}{range('distortion','Motion amount',0,100)}<label className="seed-row">Seed<input type="number" min="0" max="99999" value={p.seed} onChange={e=>set({seed:Number(e.target.value)})}/><button onClick={()=>set({seed:Math.floor(Math.random()*100000)})}>Shuffle</button></label></>:p.tool==='FRACTAL'?<><label className="select-label">Set<select value={p.fractalMode} onChange={e=>set({fractalMode:e.target.value as Params['fractalMode']})}><option value="mandelbrot">Mandelbrot</option><option value="julia">Julia</option><option value="ship">Burning ship</option></select></label>{range('size','Zoom',2,180)}{range('centerX','Center X',-2,2,.01)}{range('centerY','Center Y',-2,2,.01)}{range('count','Iterations',3,120)}{p.fractalMode==='julia'&&range('phase','Julia angle',0,360)}<p className="tool-help">Escape-time rendering at 100 × 100 samples.</p></>:(p.tool==='DITHER'||p.tool==='HALFTONE'||p.tool==='DISTORT'||p.tool==='CHROMA')?<><label className="select-label">Image (PNG, JPEG or WebP)<input className="type-input" type="file" accept="image/png,image/jpeg,image/webp" onChange={async e=>{const f=e.target.files?.[0];if(!f)return;if(!['image/png','image/jpeg','image/webp'].includes(f.type)||f.size>10000000){notify('Choose a PNG, JPEG or WebP under 10 MB.');return}try{const bitmap=await createImageBitmap(f);const scale=Math.min(72/bitmap.width,72/bitmap.height);const c=document.createElement('canvas');c.width=Math.max(1,Math.round(bitmap.width*scale));c.height=Math.max(1,Math.round(bitmap.height*scale));const ctx=c.getContext('2d');if(!ctx)throw Error();ctx.drawImage(bitmap,0,0,c.width,c.height);bitmap.close();const rgba=ctx.getImageData(0,0,c.width,c.height).data,gray=new Uint8Array(c.width*c.height);for(let i=0;i<gray.length;i++)gray[i]=Math.round(rgba[i*4]*.2126+rgba[i*4+1]*.7152+rgba[i*4+2]*.0722);sessionRaster={width:c.width,height:c.height,data:gray};setRaster(sessionRaster);notify('Image loaded locally for this session.')}catch{notify('Could not read image. Choose another file.')}}}/></label>{p.tool==='CHROMA'?<><label className="select-label">Add effect<select value={effectToAdd} onChange={e=>chooseEffect(e.target.value as Params['effects'][number]['kind'])}>{(['blur','grain','pixelate','posterize','contrast','vignette'] as const).map(k=><option key={k} value={k}>{k}</option>)}</select></label><button className="effect-add" disabled={p.effects.length>=8} onClick={()=>set({effects:[...p.effects,{kind:effectToAdd,amount:.5,opacity:1,enabled:true}]})}>Add effect</button>{p.effects.map((effect,i)=><div className="effect-row" key={i}><div className="effect-head"><label><input type="checkbox" checked={effect.enabled} onChange={e=>set({effects:p.effects.map((x,j)=>j===i?{...x,enabled:e.target.checked}:x)})}/> {effect.kind}</label><button title="Move up" disabled={i===0} onClick={()=>{const a=[...p.effects];[a[i-1],a[i]]=[a[i],a[i-1]];set({effects:a})}}>↑</button><button title="Move down" disabled={i===p.effects.length-1} onClick={()=>{const a=[...p.effects];[a[i+1],a[i]]=[a[i],a[i+1]];set({effects:a})}}>↓</button><button title="Duplicate" disabled={p.effects.length>=8} onClick={()=>set({effects:[...p.effects.slice(0,i+1),{...effect},...p.effects.slice(i+1)]})}>⧉</button><button title="Remove" onClick={()=>set({effects:p.effects.filter((_,j)=>j!==i)})}>×</button></div>{(['amount','opacity'] as const).map(k=><label className="control" key={k}><span>{k}<output>{Math.round(effect[k]*100)}%</output></span><input aria-label={`${effect.kind} ${k}`} type="range" min="0" max="1" step="0.01" value={effect[k]} onChange={e=>set({effects:p.effects.map((x,j)=>j===i?{...x,[k]:Number(e.target.value)}:x)})}/></label>)}</div>)}</>:p.tool==='DITHER'?<><label className="select-label">Algorithm<select value={p.ditherMode} onChange={e=>set({ditherMode:e.target.value as Params['ditherMode']})}><option value="ordered">Bayer ordered</option><option value="diffusion">Floyd–Steinberg</option><option value="threshold">Threshold</option></select></label>{range('amplitude','Threshold',0,180)}</>:p.tool==='DISTORT'?<><label className="select-label">Warp<select value={p.distortMode} onChange={e=>set({distortMode:e.target.value as Params['distortMode']})}><option value="wave">Wave</option><option value="radial">Radial lens</option><option value="swirl">Swirl</option></select></label>{p.distortMode==='wave'&&range('frequency','Frequency',1,12)}{range('distortion','Strength',0,100)}</>:<><label className="select-label">Screen<select value={p.halfMode} onChange={e=>set({halfMode:e.target.value as Params['halfMode']})}><option value="dot">Dots</option><option value="line">Lines</option><option value="diamond">Diamonds</option></select></label>{range('frequency','Screen density',1,12)}{range('amplitude','Contrast',0,180)}</>}<p className="tool-help">Images stay in this browser session. Processed at up to 72 pixels on the long edge.</p></>:p.tool==='FLOW'?<><label className="select-label">Field<select value={p.flowMode} onChange={e=>set({flowMode:e.target.value as Params['flowMode']})}><option value="curl">Curl field</option><option value="vortex">Vortex</option><option value="attractor">Attractor</option></select></label>{range('count','Particles',3,120)}{(p.flowMode==='curl'||p.distortion>0)&&range('frequency','Field scale',1,12)}{range('amplitude','Step size',0,180)}{range('spacing','Trail length',0,100)}{range('distortion','Field perturbation',0,100)}<label className="seed-row">Seed<input type="number" min="0" max="99999" value={p.seed} onChange={e=>set({seed:Number(e.target.value)})}/><button onClick={()=>set({seed:Math.floor(Math.random()*100000)})}>Shuffle</button></label></>:p.tool==='GRID'?<><label className="select-label">Lattice<select value={p.gridMode} onChange={e=>set({gridMode:e.target.value as Params['gridMode']})}><option value="square">Square</option><option value="triangle">Triangle</option><option value="hex">Hexagonal</option><option value="radial">Radial</option></select></label>{range('count','Cell count',3,120)}{range('size','Motif size',2,90)}{range('frequency','Field frequency',1,12)}{range('amplitude','Field strength',0,180)}{range('distortion','Rotation range',0,100)}</>:p.tool==='TYPE'?<><label className="select-label">Text<input className="type-input" maxLength={32} value={p.text} onChange={e=>set({text:e.target.value})}/></label><label className="select-label">Arrangement<select value={p.typeMode} onChange={e=>set({typeMode:e.target.value as Params['typeMode']})}><option value="stack">Stack</option><option value="radial">Radial</option><option value="ribbon">Wave ribbon</option></select></label>{range('size','Type size',2,180)}{range('count','Repetitions',3,40)}{p.typeMode!=='ribbon'&&range('spacing','Spacing',0,100)}{p.typeMode==='ribbon'&&<>{range('frequency','Frequency',1,12)}{range('amplitude','Amplitude',0,180)}</>}{p.typeMode!=='radial'&&range('distortion','Motion offset',0,100)}<label className="check-row"><span>Solid type</span><input type="checkbox" checked={p.fill} onChange={e=>set({fill:e.target.checked})}/></label></>:p.tool==='FORM'?<><label className="select-label">Construction<select value={p.formMode} onChange={e=>set({formMode:e.target.value as Params['formMode']})}><option value="rosette">Harmonic bloom</option><option value="orbit">Orbit & repetition</option><option value="weave">Radial weave</option></select></label>{p.formMode==='orbit'&&<><label className="select-label">Shape<select value={p.shape} onChange={e=>set({shape:e.target.value as Params['shape']})}><option value="circle">Circle</option><option value="polygon">Polygon</option><option value="line">Line</option><option value="star">Star</option><option value="curve">Parametric curve</option></select></label><label className="select-label">Distribution<select value={p.distribution} onChange={e=>set({distribution:e.target.value as Params['distribution']})}><option value="radial">Radial</option><option value="spiral">Spiral</option><option value="grid">Grid</option><option value="concentric">Concentric</option><option value="noise">Seeded scatter</option></select></label>{range('spacing','Spacing',0,100)}</>}{range('size',p.formMode==='orbit'?'Shape size':'Contour amplitude',2,180)}{p.formMode!=='orbit'&&<>{range('symmetry','Symmetry',2,18)}{p.formMode==='weave'&&range('frequency','Harmonics',1,12)}{range('distortion','Distortion',0,100)}</>}</>:<><label className="select-label">Function<select value={p.waveMode} onChange={e=>set({waveMode:e.target.value as Params['waveMode']})}><option value="interference">Interference</option><option value="sine">Sine</option><option value="cosine">Cosine</option><option value="lissajous">Lissajous</option><option value="polar">Polar</option></select></label>{range('frequency','Frequency',1,12)}{range('amplitude','Amplitude',0,180)}{range('phase','Phase',0,360)}{range('distortion','Distortion',0,100)}</>}{p.tool!=='TYPE'&&p.tool!=='GRID'&&p.tool!=='FLOW'&&p.tool!=='DITHER'&&p.tool!=='HALFTONE'&&p.tool!=='DISTORT'&&p.tool!=='FRACTAL'&&p.tool!=='VORONOI'&&p.tool!=='SWARM'&&p.tool!=='LIQUID'&&p.tool!=='REACTION'&&p.tool!=='CHROMA'&&(p.tool==='WAVE'||p.formMode==='orbit')&&range('count',p.tool==='FORM'?'Shape count':'Line count',3,120)}{p.tool!=='TYPE'&&p.tool!=='GRID'&&p.tool!=='FLOW'&&p.tool!=='DITHER'&&p.tool!=='HALFTONE'&&p.tool!=='DISTORT'&&p.tool!=='FRACTAL'&&p.tool!=='VORONOI'&&p.tool!=='SWARM'&&p.tool!=='LIQUID'&&p.tool!=='REACTION'&&p.tool!=='CHROMA'&&range('layers',p.tool==='WAVE'?'Color bands':'Layers',1,12)}{p.tool!=='TYPE'&&p.tool!=='GRID'&&p.tool!=='FLOW'&&p.tool!=='DITHER'&&p.tool!=='HALFTONE'&&p.tool!=='DISTORT'&&p.tool!=='FRACTAL'&&p.tool!=='VORONOI'&&p.tool!=='SWARM'&&p.tool!=='LIQUID'&&p.tool!=='REACTION'&&p.tool!=='CHROMA'&&(p.tool==='WAVE'||p.formMode!=='orbit'||p.shape!=='circle')&&range('rotation','Rotation',0,360)}{((p.tool==='FORM'&&p.formMode!=='weave')||(p.tool==='WAVE'&&p.waveMode!=='lissajous'&&p.waveMode!=='polar'))&&range('variation',p.tool==='FORM'?'Variation':'Harmonic mix',0,100)}{p.tool!=='CHROMA'&&<><div className="group-title">02 <span>APPEARANCE</span></div><label className="color-row">Foreground <input type="color" value={p.foreground} onChange={e=>set({foreground:e.target.value})}/></label>{p.tool!=='DITHER'&&p.tool!=='HALFTONE'&&p.tool!=='DISTORT'&&p.tool!=='FRACTAL'&&p.tool!=='REACTION'&&<label className="color-row">Accent <input type="color" value={p.secondary} onChange={e=>set({secondary:e.target.value})}/></label>}<label className="color-row">Background <input type="color" value={p.background} onChange={e=>set({background:e.target.value})}/></label>{p.tool!=='DISTORT'&&p.tool!=='FRACTAL'&&p.tool!=='REACTION'&&<label className="check-row"><span>Transparent background</span><input type="checkbox" checked={p.transparent} onChange={e=>set({transparent:e.target.checked})}/></label>}</>}{p.tool==='FORM'&&p.formMode==='orbit'&&p.shape!=='line'&&<label className="check-row"><span>Fill shapes</span><input type="checkbox" checked={p.fill} onChange={e=>set({fill:e.target.checked})}/></label>}{!['DITHER','HALFTONE','DISTORT','FRACTAL','REACTION','CHROMA'].includes(p.tool)&&<div className="group-title">03 <span>MOTION & SEED</span></div>}{p.tool!=='DITHER'&&p.tool!=='HALFTONE'&&p.tool!=='DISTORT'&&p.tool!=='FRACTAL'&&p.tool!=='REACTION'&&p.tool!=='CHROMA'&&range('speed','Animation speed',0,3,.1)}{p.tool==='FORM'&&p.formMode==='orbit'&&(p.variation>0||p.distribution==='noise')&&<label className="seed-row">Seed<input type="number" min="0" max="99999" value={p.seed} onChange={e=>set({seed:Number(e.target.value)})}/><button onClick={()=>set({seed:Math.floor(Math.random()*100000)})}>Shuffle</button></label>}</div></aside></div>{notice&&<button className="notice" onClick={()=>notify('')}>{notice} ×</button>}</div>}
+let sessionRaster: Raster | undefined;
+let sessionColorImage: HTMLImageElement | null = null;
 
+function downloadText(text: string, filename: string) {
+  const blob = new Blob([text], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
 
+export default function Editor({
+  toolId,
+  navigate,
+}: {
+  toolId: Params['tool'];
+  navigate: (path: string) => void;
+}) {
+  const {
+    p,
+    past,
+    future,
+    locks,
+    projectName,
+    set,
+    commitGesture,
+    toggleLock,
+    setProjectName,
+    undo,
+    redo,
+    load,
+  } = useStore();
+
+  const stageRef = useRef<CanvasStageHandle | null>(null);
+  const importInputRef = useRef<HTMLInputElement | null>(null);
+
+  const isStatic = ['DITHER', 'HALFTONE', 'DISTORT'].includes(p.tool);
+  const liveCapable = hasLiveEngine(p.tool);
+
+  const [playing, setPlaying] = useState(() => !['DITHER', 'HALFTONE', 'DISTORT', 'CHROMA'].includes(toolId) && hasLiveEngine(toolId));
+  const [frame, setFrame] = useState(0);
+  const [notice, setNotice] = useState('');
+  const [leftTab, setLeftTab] = useState<'presets' | 'tools'>('presets');
+  const [showLeft, setShowLeft] = useState(true);
+  const [showRight, setShowRight] = useState(true);
+  const [fullscreen, setFullscreen] = useState(false);
+  const [showDiag, setShowDiag] = useState(false);
+  const [showShortcuts, setShowShortcuts] = useState(false);
+  const [showWorkArea, setShowWorkArea] = useState(false);
+  const [quality, setQuality] = useState<QualityLevel>('auto');
+  const [diag, setDiag] = useState<RenderDiagnostics | null>(null);
+  const [activeBackend, setActiveBackend] = useState<'webgl2' | 'canvas2d' | 'svg'>('svg');
+
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const panning = useRef<{ active: boolean; sx: number; sy: number; ox: number; oy: number }>({
+    active: false,
+    sx: 0,
+    sy: 0,
+    ox: 0,
+    oy: 0,
+  });
+
+  const [tracks, setTracks] = useState<Tracks>(() => readTracks(toolId));
+  const [userPresets, setUserPresets] = useState<UserPreset[]>(() => loadUserPresets());
+  const [raster, setRaster] = useState<Raster | undefined>(() => sessionRaster);
+  const [colorImage, setColorImage] = useState<HTMLImageElement | null>(() => sessionColorImage);
+  const [effectToAdd, setEffectToAdd] = useState<EffectKind>('dispersion');
+  const [ready, setReady] = useState(false);
+  const [saveStatus, setSaveStatus] = useState<'loading' | 'saving' | 'saved' | 'error'>('loading');
+  const dirty = useRef(false);
+
+  const initialTransport = useRef(readTransport()).current;
+  const [fps, setFps] = useState(initialTransport.fps);
+  const [duration, setDuration] = useState(initialTransport.duration);
+  const [loop, setLoop] = useState<'loop' | 'once' | 'pingpong'>(initialTransport.loop);
+  const [playbackRate, setPlaybackRate] = useState(initialTransport.rate);
+  const [workStart, setWorkStart] = useState(initialTransport.workStart);
+  const [workEnd, setWorkEnd] = useState(initialTransport.workEnd);
+  const direction = useRef(1);
+
+  const [renderer, setRenderer] = useState<{
+    tool: Params['tool'];
+    draw: Awaited<ReturnType<typeof loadRenderer>>;
+  } | null>(null);
+
+  // Persist tracks & transport
+  useEffect(() => {
+    try {
+      localStorage.setItem(`kairo.tracks.${toolId}`, JSON.stringify(tracks));
+    } catch {
+      setNotice('Could not persist animation tracks.');
+    }
+  }, [tracks, toolId]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        'kairo.transport',
+        JSON.stringify({ fps, duration, loop, rate: playbackRate, workStart, workEnd })
+      );
+    } catch {
+      // ignore
+    }
+  }, [fps, duration, loop, playbackRate, workStart, workEnd]);
+
+  // Load SVG fallback renderer in parallel with IndexedDB restore for instant switching
+  useEffect(() => {
+    let active = true;
+    loadRenderer(toolId)
+      .then((draw) => {
+        if (active) setRenderer({ tool: toolId, draw });
+      })
+      .catch(() => setNotice('Could not load the rendering engine.'));
+    return () => {
+      active = false;
+    };
+  }, [toolId]);
+
+  // Restore saved project for toolId
+  const latest = useRef({ p, projectName });
+  latest.current = { p, projectName };
+  const wasReady = useRef(false);
+
+  useEffect(() => {
+    let active = true;
+    restoreParams(toolId)
+      .then((r) => {
+        if (!active) return;
+        const first = presets.find((x) => x.tool === toolId);
+        load(r?.data ?? { ...defaults, ...first?.patch, tool: toolId }, r?.name ?? `${toolId.charAt(0) + toolId.slice(1).toLowerCase()} study`);
+      })
+      .catch(() => {
+        if (active) {
+          setNotice('Could not restore local project.');
+          setSaveStatus('error');
+        }
+      })
+      .finally(() => {
+        if (active) {
+          setReady(true);
+          wasReady.current = true;
+        }
+      });
+    return () => {
+      active = false;
+      if (wasReady.current) void save(latest.current.p, latest.current.projectName).catch(() => {});
+    };
+  }, [load, toolId]);
+
+  // Autosave debounced
+  useEffect(() => {
+    if (!ready) return;
+    dirty.current = true;
+    setSaveStatus('saving');
+    let active = true;
+    const t = setTimeout(
+      () =>
+        save(p, projectName)
+          .then(() => {
+            if (active) {
+              dirty.current = false;
+              setSaveStatus('saved');
+            }
+          })
+          .catch(() => {
+            if (active) {
+              setSaveStatus('error');
+              setNotice('Local save failed. Check browser storage.');
+            }
+          }),
+      450
+    );
+    return () => {
+      active = false;
+      clearTimeout(t);
+    };
+  }, [p, projectName, ready]);
+
+  useEffect(() => {
+    const warn = (e: BeforeUnloadEvent) => {
+      if (dirty.current) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, []);
+
+  // Playback clock for frame counter & SVG engines
+  useEffect(() => {
+    if (!playing || isStatic) return;
+    let id = 0;
+    let last = performance.now();
+    let acc = 0;
+    const tick = (now: number) => {
+      acc += Math.min(Math.max(0, now - last), 250) * playbackRate;
+      last = now;
+      const interval = 1000 / fps;
+      if (acc >= interval) {
+        const steps = Math.floor(acc / interval);
+        acc -= steps * interval;
+        setFrame((f) => {
+          const end = Math.min(Math.round(duration * fps) - 1, Math.max(1, Math.round(workEnd * fps) - 1));
+          const start = Math.min(end - 1, Math.max(0, Math.round(workStart * fps)));
+          const res = advanceWorkFrame(f, steps, start, end, loop, direction.current);
+          direction.current = res.direction;
+          if (res.stopped) queueMicrotask(() => setPlaying(false));
+          return res.frame;
+        });
+      }
+      id = requestAnimationFrame(tick);
+    };
+    id = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(id);
+  }, [playing, playbackRate, fps, duration, loop, isStatic, workStart, workEnd]);
+
+  // Clear toast after 3.5s
+  useEffect(() => {
+    if (!notice) return;
+    const id = setTimeout(() => setNotice(''), 3500);
+    return () => clearTimeout(id);
+  }, [notice]);
+
+  const time = (frame / fps) * p.speed;
+  const effectiveParams = useMemo(() => applyTracks(p, tracks, frame / fps), [p, tracks, frame, fps]);
+  const svg = useMemo(
+    () => (renderer?.tool === p.tool && (!liveCapable || activeBackend === 'svg') ? renderer.draw(effectiveParams, time, raster) : ''),
+    [renderer, p.tool, liveCapable, activeBackend, effectiveParams, time, raster]
+  );
+
+  const builtInPresets = useMemo(
+    () =>
+      presets
+        .filter((x) => x.tool === p.tool)
+        .map((x) => ({
+          ...x,
+          preview: renderer?.tool === p.tool ? renderer.draw({ ...defaults, ...x.patch, tool: x.tool }, 0.8, raster) : '',
+        })),
+    [p.tool, raster, renderer]
+  );
+
+  const toolUserPresets = useMemo(
+    () => userPresets.filter((x) => x.tool === p.tool).sort((a, b) => Number(b.favorite) - Number(a.favorite) || b.updatedAt - a.updatedAt),
+    [userPresets, p.tool]
+  );
+
+  // Respect selective parameter locks during shuffle!
+  const randomize = () => {
+    const options = presets.filter((x) => x.tool === p.tool);
+    const chosen = options[Math.floor(Math.random() * options.length)];
+    const candidate: Partial<Params> = {
+      ...defaults,
+      ...(chosen?.patch ?? {}),
+      tool: p.tool,
+      seed: Math.floor(Math.random() * 100000),
+      rotation: Math.floor(Math.random() * 36) * 10,
+    };
+    (Object.keys(locks) as (keyof Params)[]).forEach((k) => {
+      if (locks[k]) {
+        (candidate as Record<string, unknown>)[k] = p[k];
+      }
+    });
+    set(candidate, true);
+    setFrame(0);
+    stageRef.current?.resetSimulation();
+  };
+
+  // User preset CRUD
+  const saveCurrentAsPreset = () => {
+    const label = window.prompt('Preset name', `${p.tool.charAt(0) + p.tool.slice(1).toLowerCase()} variation`);
+    if (!label || !label.trim()) return;
+    const item: UserPreset = {
+      id: `up-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name: label.trim().slice(0, 48),
+      tool: p.tool,
+      params: structuredClone(p),
+      favorite: false,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    const next = [item, ...userPresets];
+    setUserPresets(next);
+    saveUserPresets(next);
+    setNotice(`Saved preset “${item.name}”`);
+  };
+
+  const duplicatePreset = (item: UserPreset) => {
+    const copy: UserPreset = {
+      ...item,
+      id: `up-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name: `${item.name} copy`.slice(0, 48),
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    const next = [copy, ...userPresets];
+    setUserPresets(next);
+    saveUserPresets(next);
+  };
+
+  const renamePreset = (item: UserPreset) => {
+    const name = window.prompt('Rename preset', item.name);
+    if (!name || !name.trim()) return;
+    const next = userPresets.map((x) => (x.id === item.id ? { ...x, name: name.trim().slice(0, 48), updatedAt: Date.now() } : x));
+    setUserPresets(next);
+    saveUserPresets(next);
+  };
+
+  const toggleFavPreset = (id: string) => {
+    const next = userPresets.map((x) => (x.id === id ? { ...x, favorite: !x.favorite } : x));
+    setUserPresets(next);
+    saveUserPresets(next);
+  };
+
+  const deletePreset = (id: string) => {
+    const next = userPresets.filter((x) => x.id !== id);
+    setUserPresets(next);
+    saveUserPresets(next);
+  };
+
+  const handleLoadImage = async (f: File) => {
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(f.type) || f.size > 12_000_000) {
+      setNotice('Choose a PNG, JPEG, or WebP under 12 MB.');
+      return;
+    }
+    try {
+      const bitmap = await createImageBitmap(f);
+      // Full color image for persistent WebGL2 CHROMA pipeline
+      const url = URL.createObjectURL(f);
+      const img = new Image();
+      img.onload = () => {
+        sessionColorImage = img;
+        setColorImage(img);
+      };
+      img.src = url;
+
+      // Grayscale downsampled raster for SVG DITHER / HALFTONE / DISTORT
+      const scale = Math.min(72 / bitmap.width, 72 / bitmap.height);
+      const c = document.createElement('canvas');
+      c.width = Math.max(1, Math.round(bitmap.width * scale));
+      c.height = Math.max(1, Math.round(bitmap.height * scale));
+      const ctx = c.getContext('2d');
+      if (!ctx) throw Error();
+      ctx.drawImage(bitmap, 0, 0, c.width, c.height);
+      bitmap.close();
+      const rgba = ctx.getImageData(0, 0, c.width, c.height).data;
+      const gray = new Uint8Array(c.width * c.height);
+      for (let i = 0; i < gray.length; i++) {
+        gray[i] = Math.round(rgba[i * 4] * 0.2126 + rgba[i * 4 + 1] * 0.7152 + rgba[i * 4 + 2] * 0.0722);
+      }
+      sessionRaster = { width: c.width, height: c.height, data: gray };
+      setRaster(sessionRaster);
+      setNotice('Image loaded locally for this session.');
+    } catch {
+      setNotice('Could not read image file.');
+    }
+  };
+
+  const openExport = () => {
+    setPlaying(false);
+    setExportSnapshot({
+      params: structuredClone(p),
+      tracks: structuredClone(tracks),
+      raster,
+      frame,
+      fps,
+      duration,
+      workStart,
+      workEnd,
+    });
+    navigate(`${routeFor(toolId)}/export`);
+  };
+
+  // Keyboard shortcuts
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) return;
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) redo();
+        else undo();
+        return;
+      }
+      if (e.key === ' ') {
+        e.preventDefault();
+        if (!isStatic) setPlaying((v) => !v);
+      } else if (e.key.toLowerCase() === 'f') {
+        setFullscreen((v) => !v);
+      } else if (e.key.toLowerCase() === 'd') {
+        setShowDiag((v) => !v);
+      } else if (e.key.toLowerCase() === 'r') {
+        setZoom(1);
+        setPan({ x: 0, y: 0 });
+      } else if (e.key.toLowerCase() === 's' && !e.metaKey && !e.ctrlKey) {
+        randomize();
+      } else if (e.key === 'ArrowLeft' && !isStatic) {
+        setPlaying(false);
+        setFrame((f) => Math.max(0, f - 1));
+      } else if (e.key === 'ArrowRight' && !isStatic) {
+        setPlaying(false);
+        setFrame((f) => Math.min(Math.round(duration * fps) - 1, f + 1));
+      } else if (e.key === '[') {
+        setShowLeft((v) => !v);
+      } else if (e.key === ']') {
+        setShowRight((v) => !v);
+      } else if (e.key === '?') {
+        setShowShortcuts((v) => !v);
+      } else if (e.key === 'Escape') {
+        setShowShortcuts(false);
+        setFullscreen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isStatic, duration, fps, undo, redo]);
+
+  if (!ready || p.tool !== toolId || renderer?.tool !== toolId) {
+    return (
+      <div className="editor-loading">
+        <KairoMark />
+        <span>Initializing {toolId} engine…</span>
+      </div>
+    );
+  }
+
+  const maxFrame = Math.max(1, Math.round(duration * fps) - 1);
+  const currentToolInfo = tools.find((t) => t.id === p.tool);
+
+  return (
+    <div className={`studio${fullscreen ? ' fullscreen' : ''}`}>
+      {/* Header Toolbar */}
+      <header className="studio-header">
+        <button
+          type="button"
+          className="studio-back"
+          onClick={() => navigate(import.meta.env.BASE_URL)}
+          title="Back to Instruments"
+        >
+          <IconBack />
+          <span>Lab</span>
+        </button>
+
+        <div className="studio-brand">
+          <KairoMark />
+          <strong>KAIRO</strong>
+        </div>
+
+        <label className="sr-only" htmlFor="tool-switcher">Switch instrument</label>
+        <select
+          id="tool-switcher"
+          className="studio-tool-select"
+          aria-label="Switch tool"
+          value={toolId}
+          onChange={(e) => navigate(routeFor(e.target.value as Params['tool']))}
+        >
+          {tools.map((t) => (
+            <option key={t.id} value={t.id}>
+              {t.name}
+            </option>
+          ))}
+        </select>
+
+        <div className="studio-project">
+          <span className={`studio-project-dot${saveStatus === 'saving' ? ' saving' : saveStatus === 'error' ? ' error' : ''}`} />
+          <input
+            className="studio-project-name"
+            aria-label="Composition name"
+            value={projectName}
+            onChange={(e) => setProjectName(e.target.value)}
+          />
+          <span className="studio-save-text">
+            {saveStatus === 'saved' ? 'saved' : saveStatus === 'saving' ? 'saving…' : saveStatus === 'error' ? 'error' : '…'}
+          </span>
+        </div>
+
+        <div className="studio-spacer" />
+
+        <div className="studio-head-group">
+          <button
+            type="button"
+            className={`ui-icon-btn${showLeft ? ' active' : ''}`}
+            title="Toggle left panel ([)"
+            aria-label="Toggle presets panel"
+            onClick={() => setShowLeft((v) => !v)}
+          >
+            <IconSidebarLeft />
+          </button>
+          <button
+            type="button"
+            className={`ui-icon-btn${showRight ? ' active' : ''}`}
+            title="Toggle inspector (])"
+            aria-label="Toggle inspector panel"
+            onClick={() => setShowRight((v) => !v)}
+          >
+            <IconSidebarRight />
+          </button>
+          <span className="studio-sep" />
+          <button
+            type="button"
+            className="ui-icon-btn"
+            disabled={past.length === 0}
+            title="Undo (Ctrl+Z)"
+            aria-label="Undo"
+            onClick={undo}
+          >
+            <IconUndo />
+          </button>
+          <button
+            type="button"
+            className="ui-icon-btn"
+            disabled={future.length === 0}
+            title="Redo (Ctrl+Shift+Z)"
+            aria-label="Redo"
+            onClick={redo}
+          >
+            <IconRedo />
+          </button>
+          <button
+            type="button"
+            className={`ui-icon-btn${showDiag ? ' active' : ''}`}
+            title="Performance diagnostics (D)"
+            aria-label="Toggle diagnostics"
+            onClick={() => setShowDiag((v) => !v)}
+          >
+            <IconActivity />
+          </button>
+          <button
+            type="button"
+            className="ui-icon-btn"
+            title="Keyboard shortcuts (?)"
+            aria-label="Keyboard shortcuts"
+            onClick={() => setShowShortcuts((v) => !v)}
+          >
+            <IconKeyboard />
+          </button>
+          <button
+            type="button"
+            className="ui-icon-btn"
+            title="Fullscreen preview (F)"
+            aria-label="Toggle fullscreen preview"
+            onClick={() => setFullscreen((v) => !v)}
+          >
+            {fullscreen ? <IconMinimize /> : <IconMaximize />}
+          </button>
+          <span className="studio-sep" />
+          <ThemeControl />
+          <button
+            type="button"
+            className="ui-btn"
+            title="Shuffle composition respecting locked parameters (S)"
+            onClick={randomize}
+          >
+            <IconShuffle />
+            <span>Shuffle</span>
+          </button>
+          <button type="button" className="ui-btn ui-btn-primary" onClick={openExport}>
+            <IconExport />
+            <span>Export</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Main 3-Pane Body */}
+      <div className={`studio-body${!showLeft ? ' no-left' : ''}${!showRight ? ' no-right' : ''}`}>
+        {/* Left Sidebar */}
+        {showLeft && (
+          <aside className="studio-left">
+            <div className="studio-tabs">
+              <button
+                type="button"
+                className={leftTab === 'presets' ? 'active' : ''}
+                onClick={() => setLeftTab('presets')}
+              >
+                Presets
+              </button>
+              <button
+                type="button"
+                className={leftTab === 'tools' ? 'active' : ''}
+                onClick={() => setLeftTab('tools')}
+              >
+                Engines ({tools.length})
+              </button>
+            </div>
+
+            {leftTab === 'presets' ? (
+              <>
+                <div className="preset-toolbar">
+                  <button type="button" className="ui-btn" onClick={saveCurrentAsPreset} title="Save current parameters as a preset">
+                    <IconSave />
+                    Save
+                  </button>
+                  <button
+                    type="button"
+                    className="ui-btn"
+                    title="Export project JSON"
+                    onClick={() => downloadText(exportProjectJson(p, projectName), `kairo-${p.tool.toLowerCase()}.json`)}
+                  >
+                    <IconExport />
+                    JSON
+                  </button>
+                  <button
+                    type="button"
+                    className="ui-btn"
+                    title="Import project JSON"
+                    onClick={() => importInputRef.current?.click()}
+                  >
+                    <IconImport />
+                    Load
+                  </button>
+                  <input
+                    ref={importInputRef}
+                    type="file"
+                    accept="application/json,.json"
+                    className="sr-only"
+                    onChange={async (e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = '';
+                      if (!f) return;
+                      try {
+                        const imported = importProjectJson(await f.text());
+                        load(imported.params, imported.name);
+                        if (imported.params.tool !== toolId) {
+                          navigate(routeFor(imported.params.tool));
+                        }
+                        setNotice(`Imported “${imported.name}”`);
+                      } catch {
+                        setNotice('Invalid project JSON file.');
+                      }
+                    }}
+                  />
+                </div>
+
+                <div className="preset-scroll">
+                  {toolUserPresets.length > 0 && (
+                    <>
+                      <div className="preset-section-title">Saved ({toolUserPresets.length})</div>
+                      <div className="user-preset-list">
+                        {toolUserPresets.map((up) => (
+                          <div className="user-preset-row" key={up.id}>
+                            <button
+                              type="button"
+                              className="user-preset-apply"
+                              onClick={() => {
+                                set(up.params, true);
+                                stageRef.current?.resetSimulation();
+                              }}
+                            >
+                              {up.name}
+                            </button>
+                            <div className="user-preset-actions">
+                              <button
+                                type="button"
+                                className={up.favorite ? 'active' : ''}
+                                aria-label="Favorite preset"
+                                onClick={() => toggleFavPreset(up.id)}
+                              >
+                                <IconHeart filled={up.favorite} />
+                              </button>
+                              <button type="button" aria-label="Rename preset" onClick={() => renamePreset(up)}>
+                                <IconEdit />
+                              </button>
+                              <button type="button" aria-label="Duplicate preset" onClick={() => duplicatePreset(up)}>
+                                <IconCopy />
+                              </button>
+                              <button type="button" aria-label="Delete preset" onClick={() => deletePreset(up.id)}>
+                                <IconTrash />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </>
+                  )}
+
+                  <div className="preset-section-title">Curated ({builtInPresets.length})</div>
+                  <div className="preset-grid">
+                    {builtInPresets.map((x) => (
+                      <button
+                        type="button"
+                        className="preset-card"
+                        key={x.name}
+                        onClick={() => {
+                          set({ ...defaults, ...x.patch, tool: x.tool }, true);
+                          setFrame(0);
+                          stageRef.current?.resetSimulation();
+                        }}
+                      >
+                        <div className="preset-card-art" dangerouslySetInnerHTML={{ __html: x.preview }} />
+                        <span className="preset-card-name">{x.name}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </>
+            ) : (
+              <div className="preset-scroll">
+                <div className="quick-tools">
+                  {tools.map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      className={`quick-tool-btn${t.id === toolId ? ' active' : ''}`}
+                      onClick={() => navigate(routeFor(t.id))}
+                    >
+                      <span>{t.name}</span>
+                      <span className="quick-tool-backend">{t.backend === 'webgl2' ? 'GPU' : t.backend === 'canvas2d' ? '2D' : 'SVG'}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </aside>
+        )}
+
+        {/* Central Canvas Stage */}
+        <main className="studio-center">
+          <div className="stage-top-bar">
+            <div className="stage-top-left">
+              <span className="stage-backend-pill">
+                {liveCapable ? activeBackend.toUpperCase() : 'SVG VECTOR'}
+              </span>
+              <span>{currentToolInfo?.description}</span>
+            </div>
+            <div className="stage-zoom-controls">
+              <button
+                type="button"
+                title="Reset simulation"
+                aria-label="Reset simulation"
+                onClick={() => {
+                  stageRef.current?.resetSimulation();
+                  setFrame(0);
+                }}
+              >
+                <IconReset />
+              </button>
+              <button type="button" title="Zoom out" aria-label="Zoom out" onClick={() => setZoom((z) => Math.max(0.4, Number((z - 0.15).toFixed(2))))}>
+                <IconZoomOut />
+              </button>
+              <button type="button" title="Reset view (R)" onClick={() => { setZoom(1); setPan({ x: 0, y: 0 }); }}>
+                {Math.round(zoom * 100)}%
+              </button>
+              <button type="button" title="Zoom in" aria-label="Zoom in" onClick={() => setZoom((z) => Math.min(3.5, Number((z + 0.15).toFixed(2))))}>
+                <IconZoomIn />
+              </button>
+              <button type="button" title="Fit to view" aria-label="Fit to view" onClick={() => { setZoom(1); setPan({ x: 0, y: 0 }); }}>
+                <IconFit />
+              </button>
+            </div>
+          </div>
+
+          <div
+            className="stage-viewport"
+            onWheel={(e) => {
+              if (e.ctrlKey || e.metaKey) {
+                e.preventDefault();
+                setZoom((z) => Math.max(0.4, Math.min(3.5, Number((z - e.deltaY * 0.002).toFixed(2)))));
+              }
+            }}
+            onPointerDown={(e) => {
+              if (e.button === 1 || e.altKey) {
+                panning.current = { active: true, sx: e.clientX, sy: e.clientY, ox: pan.x, oy: pan.y };
+              }
+            }}
+            onPointerMove={(e) => {
+              if (!panning.current.active) return;
+              setPan({
+                x: panning.current.ox + (e.clientX - panning.current.sx),
+                y: panning.current.oy + (e.clientY - panning.current.sy),
+              });
+            }}
+            onPointerUp={() => {
+              panning.current.active = false;
+            }}
+          >
+            {showDiag && (
+              <div className="diag-hud" aria-label="Performance diagnostics">
+                <div className="diag-head">
+                  <span>DIAGNOSTICS</span>
+                  <span>{diag?.quality.toUpperCase() ?? quality.toUpperCase()}</span>
+                </div>
+                <div className="diag-row"><span>FPS</span><span>{playing ? (diag?.fps ?? '—') : 'IDLE'}</span></div>
+                <div className="diag-row"><span>Frame time</span><span>{diag ? `${diag.frameTimeMs} ms` : '—'}</span></div>
+                <div className="diag-row"><span>Backend</span><span>{(liveCapable ? activeBackend : 'svg').toUpperCase()}</span></div>
+                <div className="diag-row"><span>Resolution</span><span>{diag ? `${diag.width}×${diag.height}` : '1000×1000'}</span></div>
+                <div className="diag-row"><span>DPR</span><span>{diag?.dpr ?? 1}</span></div>
+                {diag?.particleCount !== undefined && (
+                  <div className="diag-row"><span>Particles</span><span>{diag.particleCount}</span></div>
+                )}
+                <div className="diag-quality" role="group" aria-label="Render quality">
+                  {(['auto', 'high', 'medium', 'low'] as QualityLevel[]).map((q) => (
+                    <button
+                      key={q}
+                      type="button"
+                      className={quality === q ? 'active' : ''}
+                      onClick={() => setQuality(q)}
+                    >
+                      {q}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div
+              className="stage-frame"
+              style={{
+                transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+              }}
+            >
+              {liveCapable ? (
+                <CanvasStage
+                  ref={stageRef}
+                  params={effectiveParams}
+                  playing={playing}
+                  time={time}
+                  frame={frame}
+                  raster={raster}
+                  colorImage={colorImage}
+                  quality={quality}
+                  svgFallback={svg}
+                  onDiagnostics={setDiag}
+                  onBackendChange={(b) => setActiveBackend(b)}
+                />
+              ) : (
+                <div className="stage-surface">
+                  <div className="stage-svg" dangerouslySetInnerHTML={{ __html: svg }} />
+                </div>
+              )}
+            </div>
+
+            {INTERACTIVE_TOOLS[p.tool] && (
+              <div className="stage-hint">{INTERACTIVE_TOOLS[p.tool]}</div>
+            )}
+          </div>
+
+          {/* Transport Bar */}
+          <div className="studio-transport">
+            <div className="transport-btns">
+              <button
+                type="button"
+                className="transport-play"
+                disabled={isStatic}
+                aria-label={playing ? 'Pause' : 'Play'}
+                title={playing ? 'Pause (Space)' : 'Play (Space)'}
+                onClick={() => setPlaying((v) => !v)}
+              >
+                {playing ? <IconPause /> : <IconPlay />}
+              </button>
+              <button
+                type="button"
+                className="ui-icon-btn"
+                disabled={isStatic}
+                aria-label="Go to start"
+                onClick={() => {
+                  setPlaying(false);
+                  setFrame(0);
+                  stageRef.current?.resetSimulation();
+                }}
+              >
+                <IconToStart />
+              </button>
+              <button
+                type="button"
+                className="ui-icon-btn"
+                disabled={isStatic}
+                aria-label="Previous frame"
+                onClick={() => {
+                  setPlaying(false);
+                  setFrame((f) => Math.max(0, f - 1));
+                }}
+              >
+                <IconStepBack />
+              </button>
+              <button
+                type="button"
+                className="ui-icon-btn"
+                disabled={isStatic}
+                aria-label="Next frame"
+                onClick={() => {
+                  setPlaying(false);
+                  setFrame((f) => Math.min(maxFrame, f + 1));
+                }}
+              >
+                <IconStepForward />
+              </button>
+              <button
+                type="button"
+                className="ui-icon-btn"
+                disabled={isStatic}
+                aria-label="Go to end"
+                onClick={() => {
+                  setPlaying(false);
+                  setFrame(maxFrame);
+                }}
+              >
+                <IconToEnd />
+              </button>
+            </div>
+
+            <input
+              className="transport-scrub"
+              aria-label="Seek frame"
+              disabled={isStatic}
+              type="range"
+              min={0}
+              max={maxFrame}
+              value={frame}
+              onChange={(e) => setFrame(Number(e.target.value))}
+            />
+
+            <span className="transport-time">
+              {(frame / fps).toFixed(2)}s <small>/ {duration}s · f{String(frame).padStart(3, '0')}</small>
+            </span>
+
+            <label className="transport-field">
+              FPS
+              <select
+                aria-label="Frame rate"
+                value={fps}
+                onChange={(e) => {
+                  const next = Number(e.target.value);
+                  setFrame((f) => Math.min(Math.round(duration * next) - 1, Math.round((f / fps) * next)));
+                  setFps(next);
+                }}
+              >
+                <option value={24}>24</option>
+                <option value={30}>30</option>
+                <option value={60}>60</option>
+              </select>
+            </label>
+
+            <label className="transport-field">
+              Dur
+              <input
+                aria-label="Duration in seconds"
+                type="number"
+                min={1}
+                max={60}
+                value={duration}
+                onChange={(e) => {
+                  const v = Number(e.target.value);
+                  if (v >= 1 && v <= 60) {
+                    setDuration(v);
+                    setWorkEnd((end) => (end === duration ? v : Math.min(end, v)));
+                    setWorkStart((s) => Math.min(s, Math.max(0, v - 2 / fps)));
+                    setFrame((f) => Math.min(f, Math.round(v * fps) - 1));
+                  }
+                }}
+              />
+            </label>
+
+            <label className="transport-field">
+              Rate
+              <select
+                aria-label="Playback speed"
+                value={playbackRate}
+                onChange={(e) => setPlaybackRate(Number(e.target.value))}
+              >
+                <option value={0.5}>0.5×</option>
+                <option value={1}>1×</option>
+                <option value={2}>2×</option>
+              </select>
+            </label>
+
+            <label className="transport-field">
+              Mode
+              <select
+                aria-label="Playback mode"
+                value={loop}
+                onChange={(e) => setLoop(e.target.value as typeof loop)}
+              >
+                <option value="loop">Loop</option>
+                <option value="once">Once</option>
+                <option value="pingpong">Ping-pong</option>
+              </select>
+            </label>
+
+            <button
+              type="button"
+              className="ui-btn ui-btn-ghost"
+              style={{ height: 24, fontSize: 10, padding: '0 6px' }}
+              onClick={() => setShowWorkArea((v) => !v)}
+            >
+              In/Out
+            </button>
+
+            {showWorkArea && (
+              <div className="work-area-drawer">
+                <label className="transport-field">
+                  In (s)
+                  <input
+                    aria-label="Work area in"
+                    type="number"
+                    min={0}
+                    max={workEnd - 2 / fps}
+                    step={0.1}
+                    value={workStart}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      if (Number.isFinite(v) && v >= 0 && v <= workEnd - 2 / fps) setWorkStart(v);
+                    }}
+                  />
+                </label>
+                <label className="transport-field">
+                  Out (s)
+                  <input
+                    aria-label="Work area out"
+                    type="number"
+                    min={workStart + 2 / fps}
+                    max={duration}
+                    step={0.1}
+                    value={workEnd}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      if (Number.isFinite(v) && v >= workStart + 2 / fps && v <= duration) setWorkEnd(v);
+                    }}
+                  />
+                </label>
+                <button
+                  type="button"
+                  className="ui-btn"
+                  style={{ height: 22, fontSize: 10 }}
+                  onClick={() => {
+                    setWorkStart(0);
+                    setWorkEnd(duration);
+                  }}
+                >
+                  Full range
+                </button>
+              </div>
+            )}
+          </div>
+        </main>
+
+        {/* Right Inspector */}
+        {showRight && (
+          <aside className="studio-right">
+            <Inspector
+              p={p}
+              locks={locks}
+              tracks={tracks}
+              frame={frame}
+              fps={fps}
+              duration={duration}
+              effectToAdd={effectToAdd}
+              onChooseEffect={setEffectToAdd}
+              onSet={(patch, rec) => set(patch, rec)}
+              onCommit={commitGesture}
+              onToggleLock={toggleLock}
+              onSetTracks={setTracks}
+              onSeekFrame={(f) => {
+                setPlaying(false);
+                setFrame(f);
+              }}
+              onLoadImage={handleLoadImage}
+              onResetAll={() => {
+                const first = presets.find((x) => x.tool === p.tool);
+                set({ ...defaults, ...(first?.patch ?? {}), tool: p.tool }, true);
+                stageRef.current?.resetSimulation();
+                setNotice('Reset parameters to default');
+              }}
+            />
+          </aside>
+        )}
+      </div>
+
+      {/* Keyboard Shortcuts Modal */}
+      {showShortcuts && (
+        <div className="shortcuts-backdrop" onClick={() => setShowShortcuts(false)}>
+          <div className="shortcuts-modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Keyboard shortcuts">
+            <header>
+              <h3>Keyboard shortcuts</h3>
+              <button type="button" className="ui-icon-btn" onClick={() => setShowShortcuts(false)} aria-label="Close">
+                <IconClose />
+              </button>
+            </header>
+            <div className="shortcut-list">
+              {[
+                ['Play / Pause', 'Space'],
+                ['Step previous / next frame', '← / →'],
+                ['Undo / Redo', 'Ctrl + Z / Shift + Z'],
+                ['Shuffle (respects locks)', 'S'],
+                ['Fullscreen preview', 'F'],
+                ['Toggle diagnostics HUD', 'D'],
+                ['Toggle left / right panel', '[ / ]'],
+                ['Reset zoom & pan', 'R'],
+                ['Pan canvas', 'Alt + Drag'],
+              ].map(([label, key]) => (
+                <div className="shortcut-item" key={label}>
+                  <span>{label}</span>
+                  <kbd>{key}</kbd>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {notice && (
+        <button type="button" className="studio-notice" onClick={() => setNotice('')}>
+          <span>{notice}</span>
+          <IconClose style={{ width: 12, height: 12 }} />
+        </button>
+      )}
+    </div>
+  );
+}

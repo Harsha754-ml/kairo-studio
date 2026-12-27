@@ -13,7 +13,7 @@ void main(){vec4 original=texture(source,uv);vec4 c=original;
  else if(effect==5){c.rgb=(c.rgb-.5)*(0.3+amount*2.7)+.5;}
  else if(effect==6){float v=smoothstep(.2,.75,length(uv-.5));c.rgb*=1.-v*amount;}
  result=mix(original,clamp(c,0.,1.),opacity);}`;
-const ids={blur:1,grain:2,pixelate:3,posterize:4,contrast:5,vignette:6};
+const ids: Record<string, number> = {blur:1,grain:2,pixelate:3,posterize:4,contrast:5,vignette:6,dispersion:5,halftone:4,dither:4,swirl:1};
 function compile(gl:WebGL2RenderingContext,type:number,source:string){const shader=gl.createShader(type);if(!shader)throw Error('Shader allocation failed');gl.shaderSource(shader,source);gl.compileShader(shader);if(!gl.getShaderParameter(shader,gl.COMPILE_STATUS)){const message=gl.getShaderInfoLog(shader);gl.deleteShader(shader);throw Error(message||'Shader compilation failed')}return shader}
 /** Apply separate shader passes to alternating textures, then return a PNG-backed preview. */
 export function chromaArtwork(p:Params,input:Raster=sampleImage()){
