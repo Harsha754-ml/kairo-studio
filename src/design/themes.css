@@ -1,0 +1,99 @@
+/* ==========================================================================
+   KAIRO DESIGN SYSTEM — Semantic Light & Dark Themes
+   Neutral matte surfaces with one restrained vermilion accent.
+   ========================================================================== */
+
+:root,
+:root[data-theme='light'] {
+  color-scheme: light;
+  --bg-canvas: #F5F5F2;
+  --bg-panel: #FAFAF8;
+  --bg-elevated: #FFFFFF;
+  --bg-control: #ECECE7;
+  --bg-control-hover: #E2E2DC;
+  --bg-active: #E5E5DF;
+  --bg-backdrop: rgba(17, 17, 17, 0.36);
+
+  --ink: #171717;
+  --ink-secondary: #666666;
+  --ink-muted: #767672;
+  --ink-faint: #969690;
+
+  --border: #DDDDD8;
+  --border-strong: #C4C4BC;
+  --border-focus: #C03F21;
+
+  --accent: #C03F21;
+  --accent-hover: #A63419;
+  --accent-soft: rgba(192, 63, 33, 0.10);
+  --accent-ink: #FFFFFF;
+
+  --inverse: #171717;
+  --inverse-ink: #FAFAF8;
+
+  --ok: #26704C;
+  --warn: #9E6312;
+  --danger: #B42E2E;
+
+  --checker-a: #E2E2DC;
+  --checker-b: #EFEFEA;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.06);
+  --shadow-md: 0 6px 20px rgba(0, 0, 0, 0.09);
+
+  /* Mark */
+  --mark-orbit: #C03F21;
+  --mark-glyph: #FAFAF8;
+
+  /* Compatibility aliases */
+  --bg-panel-elevated: var(--bg-elevated);
+  --surface: var(--bg-canvas);
+  --surface-2: var(--bg-panel);
+  --muted: var(--ink-secondary);
+  --accent-text: var(--accent);
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --bg-canvas: #111111;
+  --bg-panel: #181818;
+  --bg-elevated: #222222;
+  --bg-control: #242424;
+  --bg-control-hover: #2E2E2E;
+  --bg-active: #2A2A2A;
+  --bg-backdrop: rgba(0, 0, 0, 0.62);
+
+  --ink: #EFEFEF;
+  --ink-secondary: #A3A3A3;
+  --ink-muted: #8C8C8C;
+  --ink-faint: #666666;
+
+  --border: #303030;
+  --border-strong: #434343;
+  --border-focus: #D95131;
+
+  --accent: #D95131;
+  --accent-hover: #E66041;
+  --accent-soft: rgba(217, 81, 49, 0.14);
+  --accent-ink: #FFFFFF;
+
+  --inverse: #EFEFEF;
+  --inverse-ink: #111111;
+
+  --ok: #4CA877;
+  --warn: #D99A3B;
+  --danger: #DE5B5B;
+
+  --checker-a: #1A1A1A;
+  --checker-b: #242424;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.45);
+
+  --mark-orbit: #D95131;
+  --mark-glyph: #111111;
+
+  --bg-panel-elevated: var(--bg-elevated);
+  --surface: var(--bg-canvas);
+  --surface-2: var(--bg-panel);
+  --muted: var(--ink-secondary);
+  --accent-text: var(--accent);
+}

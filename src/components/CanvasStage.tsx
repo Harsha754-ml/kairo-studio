@@ -1,6 +1,7 @@
 import { useEffect, useImperativeHandle, useRef, forwardRef, useState } from 'react';
 import type { Params } from '../model';
 import type { Raster } from '../ditherArt';
+import type { InteractionEvent } from '../projectModel';
 import { createLiveEngine } from '../engine/liveRegistry';
 import { detectCapabilities, dprForQuality, resolveQuality } from '../engine/capabilities';
 import { applyMaterialOverlay } from '../engine/materials';
@@ -8,20 +9,25 @@ import type { LiveEngine, PointerState, QualityLevel, RenderDiagnostics } from '
 
 export interface CanvasStageHandle {
   resetSimulation: () => void;
+  captureDataUrl: () => string | null;
   captureCanvas: (width: number, height: number) => HTMLCanvasElement | null;
 }
 
 interface CanvasStageProps {
   params: Params;
+  compositionWidth: number;
+  compositionHeight: number;
   playing: boolean;
-  time: number; // composition playhead seconds (used when paused / scrubbing)
+  time: number;
   frame: number;
   raster?: Raster;
   colorImage?: HTMLImageElement | HTMLCanvasElement | null;
   quality: QualityLevel;
   svgFallback?: string;
+  safeGuides?: boolean;
   onDiagnostics?: (diag: RenderDiagnostics) => void;
   onBackendChange?: (backend: 'webgl2' | 'canvas2d' | 'svg', error?: string) => void;
+  onInteraction?: (ev: InteractionEvent) => void;
 }
 
 const makePointer = (): PointerState => ({
@@ -39,13 +45,16 @@ const makePointer = (): PointerState => ({
 });
 
 /**
- * Shared canvas host driving WebGL2 / Canvas2D engines outside React render cycles,
- * with procedural material overlay, adaptive DPR scaling, visibility pausing,
- * pointer interaction forwarding, and throttled performance diagnostics.
+ * Shared canvas host driving WebGL2 / Canvas2D engines outside React render cycles.
+ * Separates logical composition dimensions from viewport & preview buffer DPR,
+ * normalizes pointer coordinates cleanly under zoom/pan/aspect scaling,
+ * and records interaction events for export replay fidelity.
  */
 export const CanvasStage = forwardRef<CanvasStageHandle, CanvasStageProps>(function CanvasStage(
   {
     params,
+    compositionWidth,
+    compositionHeight,
     playing,
     time,
     frame,
@@ -53,8 +62,10 @@ export const CanvasStage = forwardRef<CanvasStageHandle, CanvasStageProps>(funct
     colorImage,
     quality,
     svgFallback,
+    safeGuides,
     onDiagnostics,
     onBackendChange,
+    onInteraction,
   },
   ref
 ) {
@@ -63,14 +74,53 @@ export const CanvasStage = forwardRef<CanvasStageHandle, CanvasStageProps>(funct
   const overlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const engineRef = useRef<LiveEngine | null>(null);
   const pointerRef = useRef<PointerState>(makePointer());
-  const latestRef = useRef({ params, playing, time, frame, raster, colorImage, quality });
-  latestRef.current = { params, playing, time, frame, raster, colorImage, quality };
+  const latestRef = useRef({
+    params,
+    compositionWidth,
+    compositionHeight,
+    playing,
+    time,
+    frame,
+    raster,
+    colorImage,
+    quality,
+  });
+  latestRef.current = {
+    params,
+    compositionWidth,
+    compositionHeight,
+    playing,
+    time,
+    frame,
+    raster,
+    colorImage,
+    quality,
+  };
+
   const [status, setStatus] = useState<'loading' | 'live' | 'fallback'>('loading');
   const [engineError, setEngineError] = useState<string | null>(null);
 
   useImperativeHandle(ref, () => ({
     resetSimulation() {
       engineRef.current?.reset?.();
+    },
+    captureDataUrl() {
+      const src = engineCanvasRef.current;
+      if (!src || src.width === 0 || src.height === 0) return null;
+      const out = document.createElement('canvas');
+      out.width = src.width;
+      out.height = src.height;
+      const ctx = out.getContext('2d');
+      if (!ctx) return null;
+      ctx.drawImage(src, 0, 0);
+      if (latestRef.current.params.material !== 'none') {
+        applyMaterialOverlay(ctx, out.width, out.height, latestRef.current.params, latestRef.current.time);
+      }
+      try {
+        return out.toDataURL('image/png');
+      } catch {
+        return null;
+      }
     },
     captureCanvas(w: number, h: number) {
       const src = engineCanvasRef.current;
@@ -81,7 +131,9 @@ export const CanvasStage = forwardRef<CanvasStageHandle, CanvasStageProps>(funct
       const ctx = out.getContext('2d');
       if (!ctx) return null;
       ctx.drawImage(src, 0, 0, w, h);
-      applyMaterialOverlay(ctx, w, h, latestRef.current.params, latestRef.current.time);
+      if (latestRef.current.params.material !== 'none') {
+        applyMaterialOverlay(ctx, w, h, latestRef.current.params, latestRef.current.time);
+      }
       return out;
     },
   }));
@@ -99,6 +151,7 @@ export const CanvasStage = forwardRef<CanvasStageHandle, CanvasStageProps>(funct
     let lastDiagTime = performance.now();
     let lastRenderedParams = '';
     let lastRenderedTime = -1;
+    let lastSizeKey = '';
     let slowStreak = 0;
 
     setStatus('loading');
@@ -138,12 +191,26 @@ export const CanvasStage = forwardRef<CanvasStageHandle, CanvasStageProps>(funct
           const resolvedQ = resolveQuality(state.quality, caps);
           const baseDpr = dprForQuality(resolvedQ, caps);
           const effDpr = Math.max(0.65, baseDpr * (state.quality === 'auto' ? adaptiveScale : 1));
+
+          // Preserve logical composition aspect ratio strictly inside preview buffer!
+          const aspect = state.compositionWidth / Math.max(1, state.compositionHeight);
           const rect = containerRef.current.getBoundingClientRect();
           const cssW = Math.max(120, Math.round(rect.width || 600));
-          const cssH = Math.max(120, Math.round(rect.height || 600));
-          const pxW = Math.min(1600, Math.max(160, Math.round(cssW * effDpr)));
-          const pxH = Math.min(1600, Math.max(160, Math.round(cssH * effDpr)));
+          const cssH = Math.max(120, Math.round(rect.height || Math.round(cssW / aspect)));
+          const maxEdge = resolvedQ === 'low' ? 768 : resolvedQ === 'medium' ? 1152 : 1600;
+          let pxW = Math.round(cssW * effDpr);
+          let pxH = Math.round(pxW / Math.max(0.05, aspect));
+          if (pxH > cssH * effDpr) {
+            pxH = Math.round(cssH * effDpr);
+            pxW = Math.round(pxH * aspect);
+          }
+          if (Math.max(pxW, pxH) > maxEdge) {
+            const s = maxEdge / Math.max(pxW, pxH);
+            pxW = Math.max(64, Math.round(pxW * s));
+            pxH = Math.max(64, Math.round(pxH * s));
+          }
 
+          const sizeKey = `${pxW}x${pxH}`;
           const canvasEl = engineCanvasRef.current;
           if (canvasEl.width !== pxW || canvasEl.height !== pxH) {
             canvasEl.width = pxW;
@@ -155,16 +222,17 @@ export const CanvasStage = forwardRef<CanvasStageHandle, CanvasStageProps>(funct
             animClock += dt * (state.params.speed || 1);
           }
 
-          const effectiveTime = state.playing ? (state.time + animClock) : state.time;
+          const effectiveTime = state.playing ? state.time + animClock : state.time;
           const ptr = pointerRef.current;
           const paramKey =
             state.params.tool === 'CHROMA'
               ? JSON.stringify(state.params.effects)
-              : `${state.params.seed}:${state.params.foreground}:${state.params.secondary}:${state.params.background}:${state.params.transparent}:${state.params.size}:${state.params.count}:${state.params.frequency}:${state.params.amplitude}:${state.params.distortion}:${state.params.rotation}:${state.params.layers}:${state.params.symmetry}:${state.params.phase}:${state.params.centerX}:${state.params.centerY}:${state.params.material}:${state.params.materialIntensity}:${state.params.materialScale}:${state.params.liquidMode}:${state.params.cellMode}:${state.params.swarmMode}:${state.params.swarmShape}:${state.params.swarmBoundary}:${state.params.fractalMode}:${state.params.reactionMode}:${state.params.feed}:${state.params.kill}:${state.params.opticsMode}:${state.params.causticsMode}:${state.params.kaleidoMode}:${state.params.morphMode}:${state.params.sandMode}:${state.params.flowMode}:${state.params.voronoiSmooth}:${state.params.voronoiWarp}:${state.params.voronoiDist}:${state.params.fluidViscosity}:${state.params.fluidVorticity}:${state.params.fluidDissipation}:${state.params.fluidDiffusion}:${state.params.fluidTurbulence}:${state.params.fluidGravity}:${state.params.fluidFlowAngle}:${state.params.fluidBrushRadius}:${state.params.fluidResolution}`;
+              : `${state.params.seed}:${state.params.foreground}:${state.params.secondary}:${state.params.background}:${state.params.transparent}:${state.params.size}:${state.params.count}:${state.params.frequency}:${state.params.amplitude}:${state.params.distortion}:${state.params.rotation}:${state.params.layers}:${state.params.symmetry}:${state.params.phase}:${state.params.centerX}:${state.params.centerY}:${state.params.material}:${state.params.materialIntensity}:${state.params.materialScale}:${state.params.materialRoughness}:${state.params.materialGrain}:${state.params.materialOpacity}:${state.params.liquidMode}:${state.params.cellMode}:${state.params.swarmMode}:${state.params.swarmShape}:${state.params.swarmBoundary}:${state.params.swarmTrail}:${state.params.swarmCurl}:${state.params.swarmPointerMode}:${state.params.fractalMode}:${state.params.reactionMode}:${state.params.feed}:${state.params.kill}:${state.params.opticsMode}:${state.params.causticsMode}:${state.params.kaleidoMode}:${state.params.morphMode}:${state.params.sandMode}:${state.params.flowMode}:${state.params.voronoiSmooth}:${state.params.voronoiWarp}:${state.params.voronoiDist}:${state.params.fluidViscosity}:${state.params.fluidVorticity}:${state.params.fluidDissipation}:${state.params.fluidDiffusion}:${state.params.fluidTurbulence}:${state.params.fluidGravity}:${state.params.fluidFlowAngle}:${state.params.fluidBrushRadius}:${state.params.fluidResolution}`;
 
           const dirty =
             state.playing ||
             lastRenderedParams === '' ||
+            sizeKey !== lastSizeKey ||
             ptr.down ||
             ptr.moved ||
             paramKey !== lastRenderedParams ||
@@ -195,7 +263,6 @@ export const CanvasStage = forwardRef<CanvasStageHandle, CanvasStageProps>(funct
               return;
             }
 
-            // Procedural material overlay on lightweight 2D overlay canvas
             const ov = overlayCanvasRef.current;
             if (ov) {
               if (ov.width !== pxW || ov.height !== pxH) {
@@ -216,8 +283,8 @@ export const CanvasStage = forwardRef<CanvasStageHandle, CanvasStageProps>(funct
             fpsFrames++;
             lastRenderedParams = paramKey;
             lastRenderedTime = effectiveTime;
+            lastSizeKey = sizeKey;
 
-            // Adaptive resolution governor for auto quality
             if (state.quality === 'auto' && state.playing) {
               if (renderMs > 28) {
                 slowStreak++;
@@ -236,9 +303,9 @@ export const CanvasStage = forwardRef<CanvasStageHandle, CanvasStageProps>(funct
           ptr.dx = 0;
           ptr.dy = 0;
 
-          if (now - lastDiagTime > 260) {
+          if (now - lastDiagTime > 280) {
             const avgMs = fpsFrames > 0 ? fpsAccum / fpsFrames : 0;
-            const estFps = state.playing ? Math.min(120, Math.round(1 / dt)) : 0;
+            const estFps = state.playing && dt > 0 ? Math.min(120, Math.round(1 / dt)) : 0;
             onDiagnostics?.({
               fps: estFps,
               frameTimeMs: Number(avgMs.toFixed(1)),
@@ -276,23 +343,21 @@ export const CanvasStage = forwardRef<CanvasStageHandle, CanvasStageProps>(funct
       localEngine?.dispose();
       engineRef.current = null;
     };
-    // Re-mount only when tool changes
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [params.tool]);
 
-  // Also apply material overlay cleanly for SVG fallback tools
+  // Apply material overlay for SVG fallback mode
   useEffect(() => {
     if (status !== 'fallback') return;
     const ov = overlayCanvasRef.current;
-    const wrap = containerRef.current;
-    if (!ov || !wrap) return;
+    if (!ov) return;
     if (params.material === 'none') {
-      const ctx = ov.getContext('2d');
-      ctx?.clearRect(0, 0, ov.width, ov.height);
+      ov.getContext('2d')?.clearRect(0, 0, ov.width, ov.height);
       return;
     }
-    const w = 640;
-    const h = 640;
+    const aspect = compositionWidth / Math.max(1, compositionHeight);
+    const w = aspect >= 1 ? 640 : Math.max(120, Math.round(640 * aspect));
+    const h = aspect >= 1 ? Math.max(120, Math.round(640 / aspect)) : 640;
     if (ov.width !== w || ov.height !== h) {
       ov.width = w;
       ov.height = h;
@@ -302,23 +367,50 @@ export const CanvasStage = forwardRef<CanvasStageHandle, CanvasStageProps>(funct
       ctx.clearRect(0, 0, w, h);
       applyMaterialOverlay(ctx, w, h, params, time);
     }
-  }, [status, params.material, params.materialIntensity, params.materialScale, params.materialRoughness, params.materialGrain, params.materialOpacity, params.seed, time]);
+  }, [
+    status,
+    compositionWidth,
+    compositionHeight,
+    params.material,
+    params.materialIntensity,
+    params.materialScale,
+    params.materialRoughness,
+    params.materialGrain,
+    params.materialOpacity,
+    params.seed,
+    time,
+  ]);
 
   const updatePointer = (e: React.PointerEvent<HTMLDivElement>, extra?: Partial<PointerState>) => {
+    // getBoundingClientRect() automatically accounts for CSS transform zoom, pan & aspect scaling!
     const rect = e.currentTarget.getBoundingClientRect();
     const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
     const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / Math.max(1, rect.height)));
     const p = pointerRef.current;
+    const dx = nx - p.x;
+    const dy = ny - p.y;
     p.prevX = p.x;
     p.prevY = p.y;
-    p.dx += nx - p.x;
-    p.dy += ny - p.y;
+    p.dx += dx;
+    p.dy += dy;
     p.x = nx;
     p.y = ny;
     p.inside = true;
     p.moved = true;
     p.shift = e.shiftKey;
     if (extra) Object.assign(p, extra);
+
+    if (onInteraction && (p.down || extra?.down !== undefined)) {
+      onInteraction({
+        t: Number(latestRef.current.time.toFixed(3)),
+        x: Number(nx.toFixed(4)),
+        y: Number(ny.toFixed(4)),
+        dx: Number(dx.toFixed(4)),
+        dy: Number(dy.toFixed(4)),
+        down: p.down,
+        shift: p.shift,
+      });
+    }
   };
 
   return (
@@ -332,6 +424,10 @@ export const CanvasStage = forwardRef<CanvasStageHandle, CanvasStageProps>(funct
         updatePointer(e, { down: true, button: e.button, inside: true });
       }}
       onPointerUp={(e) => updatePointer(e, { down: false })}
+      onPointerCancel={() => {
+        pointerRef.current.down = false;
+        pointerRef.current.inside = false;
+      }}
       onPointerLeave={() => {
         pointerRef.current.inside = false;
         pointerRef.current.down = false;
@@ -343,15 +439,17 @@ export const CanvasStage = forwardRef<CanvasStageHandle, CanvasStageProps>(funct
         style={{ display: status === 'live' ? 'block' : 'none' }}
       />
       {status !== 'live' && svgFallback && (
-        <div
-          className="stage-svg"
-          dangerouslySetInnerHTML={{ __html: svgFallback }}
-        />
+        <div className="stage-svg" dangerouslySetInnerHTML={{ __html: svgFallback }} />
       )}
       <canvas ref={overlayCanvasRef} className="stage-material-overlay" />
+      {safeGuides && (
+        <div className="stage-safe-guides" aria-hidden="true">
+          <div className="safe-box" />
+        </div>
+      )}
       {engineError && (
         <div className="stage-fallback-note" role="status">
-          Fallback renderer active: {engineError}
+          Fallback active: {engineError}
         </div>
       )}
     </div>

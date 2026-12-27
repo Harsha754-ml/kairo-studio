@@ -126,16 +126,11 @@ export function Inspector({
   return (
     <div className="inspector-scroll">
       <div className="inspector-head">
-        <div>
-          <span className="inspector-eyebrow">INSPECTOR</span>
-          <h2>{p.tool.charAt(0) + p.tool.slice(1).toLowerCase()}</h2>
-        </div>
-        <button type="button" className="ui-btn" onClick={onResetAll} title="Reset composition parameters">
+        <h2 title={toolHelp[p.tool]}>{p.tool.charAt(0) + p.tool.slice(1).toLowerCase()}</h2>
+        <button type="button" className="ui-btn ui-btn-sm" onClick={onResetAll} title="Reset parameters">
           Reset
         </button>
       </div>
-
-      <p className="inspector-desc">{toolHelp[p.tool]}</p>
 
       {/* Keyframe Animation Tracks (FORM & WAVE) */}
       {(p.tool === 'FORM' || p.tool === 'WAVE') && tracks.length > 0 && (

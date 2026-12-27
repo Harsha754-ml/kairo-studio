@@ -9,7 +9,6 @@ import {
 } from './Icons';
 
 export function CollapsibleGroup({
-  index,
   title,
   defaultOpen = true,
   badge,
@@ -31,9 +30,8 @@ export function CollapsibleGroup({
         onClick={() => setOpen((v) => !v)}
       >
         <span className="ctrl-group-title">
-          {index && <span className="ctrl-group-index">{index}</span>}
           <span>{title}</span>
-          {badge !== undefined && <span className="ctrl-group-index">({badge})</span>}
+          {badge !== undefined && <span className="ctrl-group-count">{badge}</span>}
         </span>
         <IconChevronRight className="ctrl-group-chevron" />
       </button>

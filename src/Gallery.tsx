@@ -1,430 +1,503 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { KairoMark } from './KairoMark';
-import { categories, routeFor, tools, type ToolId } from './registry';
+import { categories, projectRoute, routeFor, tools, type ToolId } from './registry';
 import { ThemeControl } from './ThemeControl';
 import { defaults, presets } from './model';
 import { artwork } from './art';
-import { IconArrowUpRight, IconHeart, IconSearch } from './components/Icons';
+import {
+  createProject,
+  makeId,
+  parseImportedProject,
+  PROJECT_TEMPLATES,
+  serializeProjectV3,
+  type Project,
+  type SceneDimensions,
+} from './projectModel';
+import {
+  deleteProjectById,
+  migrateLegacyProjectsOnce,
+  persistProject,
+} from './projectStore';
+import { SceneDialog } from './components/SceneDialog';
+import {
+  IconCopy,
+  IconEdit,
+  IconExport,
+  IconHeart,
+  IconImport,
+  IconPlus,
+  IconSearch,
+  IconTrash,
+} from './components/Icons';
 import './gallery.css';
 
-const read = (key: string): ToolId[] => {
+type HomeView = 'discover' | 'projects' | 'favorites';
+
+const readFavs = (): ToolId[] => {
   try {
-    const v = JSON.parse(localStorage.getItem(key) || '[]');
+    const v = JSON.parse(localStorage.getItem('kairo:favorites') || '[]');
     return Array.isArray(v) ? v.filter((x) => tools.some((t) => t.id === x)) : [];
   } catch {
     return [];
   }
 };
 
-const write = (key: string, value: ToolId[]) => {
+const writeFavs = (value: ToolId[]) => {
   try {
-    localStorage.setItem(key, JSON.stringify(value));
+    localStorage.setItem('kairo:favorites', JSON.stringify(value));
   } catch {
-    // gallery remains usable without browser storage
+    // ignore storage errors
   }
 };
 
 export function recordRecent(id: ToolId) {
-  write('kairo:recent', [id, ...read('kairo:recent').filter((x) => x !== id)].slice(0, 6));
+  try {
+    const prev = JSON.parse(localStorage.getItem('kairo:recent') || '[]');
+    const clean = Array.isArray(prev) ? prev.filter((x) => x !== id && tools.some((t) => t.id === x)) : [];
+    localStorage.setItem('kairo:recent', JSON.stringify([id, ...clean].slice(0, 6)));
+  } catch {
+    // ignore
+  }
 }
 
-/** Subtle live procedural orbital contour study drawn natively on Canvas2D. */
-function HeroStudyCanvas() {
-  const ref = useRef<HTMLCanvasElement | null>(null);
+const PREVIEW_PNG_TOOLS = new Set<ToolId>([
+  'LIQUID',
+  'VORONOI',
+  'REACTION',
+  'FRACTAL',
+  'CHROMA',
+  'OPTICS',
+  'CAUSTICS',
+  'KALEIDO',
+  'MORPH',
+  'SWARM',
+  'SAND',
+]);
 
-  useEffect(() => {
-    const canvas = ref.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
+function EnginePreview({ id }: { id: ToolId }) {
+  const [imgFailed, setImgFailed] = useState(false);
+  const src = PREVIEW_PNG_TOOLS.has(id)
+    ? `${import.meta.env.BASE_URL}previews/${id.toLowerCase()}.png`
+    : `${import.meta.env.BASE_URL}previews/${id.toLowerCase()}.svg`;
 
-    const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    let raf = 0;
-    let t = 0;
-
-    const draw = () => {
-      const rect = canvas.getBoundingClientRect();
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const w = Math.max(120, Math.round(rect.width * dpr));
-      const h = Math.max(80, Math.round(rect.height * dpr));
-      if (canvas.width !== w || canvas.height !== h) {
-        canvas.width = w;
-        canvas.height = h;
-      }
-
-      const dark = document.documentElement.dataset.theme === 'dark';
-      ctx.fillStyle = dark ? '#0d0e10' : '#f0ede5';
-      ctx.fillRect(0, 0, w, h);
-
-      const cx = w * 0.5;
-      const cy = h * 0.5;
-      const scale = Math.min(w, h) * 0.4;
-
-      // Fine hairline reference cross
-      ctx.strokeStyle = dark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.07)';
-      ctx.lineWidth = Math.max(1, dpr * 0.7);
-      ctx.beginPath();
-      ctx.moveTo(0, cy);
-      ctx.lineTo(w, cy);
-      ctx.moveTo(cx, 0);
-      ctx.lineTo(cx, h);
-      ctx.stroke();
-
-      // Harmonic wave ribbons
-      const rings = 16;
-      for (let k = 0; k < rings; k++) {
-        const q = k / (rings - 1);
-        const rBase = scale * (0.28 + q * 0.78);
-        ctx.strokeStyle =
-          k === rings - 1 || k === 5
-            ? dark
-              ? 'rgba(228, 89, 55, 0.85)'
-              : 'rgba(201, 67, 34, 0.85)'
-            : dark
-            ? `rgba(235, 232, 224, ${(0.14 + q * 0.34).toFixed(2)})`
-            : `rgba(22, 22, 20, ${(0.14 + q * 0.32).toFixed(2)})`;
-        ctx.lineWidth = Math.max(0.8, dpr * (k === rings - 1 ? 1.25 : 0.85));
-        ctx.beginPath();
-        for (let j = 0; j <= 160; j++) {
-          const a = (j / 160) * Math.PI * 2;
-          const mod =
-            Math.sin(a * 5 + t * 0.7 + q * 2.2) * 0.14 +
-            Math.cos(a * 3 - t * 0.45 + q * 3.1) * 0.08;
-          const rx = Math.cos(a) * rBase * (1 + mod) * 1.18;
-          const ry = Math.sin(a) * rBase * (0.86 + mod * 0.85);
-          if (j === 0) ctx.moveTo(cx + rx, cy + ry);
-          else ctx.lineTo(cx + rx, cy + ry);
-        }
-        ctx.closePath();
-        ctx.stroke();
-      }
-
-      if (!reduce) {
-        t += 0.012;
-        raf = requestAnimationFrame(draw);
-      }
-    };
-
-    draw();
-    const obs = new MutationObserver(() => {
-      if (reduce) draw();
-    });
-    obs.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
-
-    return () => {
-      cancelAnimationFrame(raf);
-      obs.disconnect();
-    };
-  }, []);
-
-  return <canvas ref={ref} aria-hidden="true" />;
-}
-
-/** Lightweight inline SVG preview for newly added instruments without static preview files yet. */
-const NEW_TOOLS = new Set<ToolId>(['OPTICS', 'CAUSTICS', 'KALEIDO', 'MORPH', 'SAND']);
-
-function NewToolPreview({ id }: { id: ToolId }) {
-  const svg = useMemo(() => {
+  const fallbackSvg = useMemo(() => {
+    if (!imgFailed) return '';
     const preset = presets.find((x) => x.tool === id);
     return artwork({ ...defaults, ...preset?.patch, tool: id }, 1.2);
-  }, [id]);
-  return <div dangerouslySetInnerHTML={{ __html: svg }} style={{ width: '100%', height: '100%' }} />;
+  }, [imgFailed, id]);
+
+  if (imgFailed && fallbackSvg) {
+    return <div style={{ width: '100%', height: '100%' }} dangerouslySetInnerHTML={{ __html: fallbackSvg }} />;
+  }
+
+  return (
+    <img
+      src={src}
+      alt={`${tools.find((t) => t.id === id)?.name ?? id} preview`}
+      loading="lazy"
+      onError={() => setImgFailed(true)}
+    />
+  );
+}
+
+function downloadJson(text: string, filename: string) {
+  const blob = new Blob([text], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export default function Gallery({ navigate }: { navigate: (path: string) => void }) {
-  const [category, choose] = useState<string>('All Tools');
-  const [query, search] = useState('');
-  const [favorites, setFavorites] = useState<ToolId[]>(() => read('kairo:favorites'));
-  const [onlyFavorites, showFavorites] = useState(false);
+  const [view, setView] = useState<HomeView>('discover');
+  const [category, setCategory] = useState<string>('All');
+  const [query, setQuery] = useState('');
+  const [favorites, setFavorites] = useState<ToolId[]>(() => readFavs());
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const [notice, setNotice] = useState('');
+  const importRef = useRef<HTMLInputElement | null>(null);
 
-  const recent = useMemo(() => read('kairo:recent'), []);
+  useEffect(() => {
+    migrateLegacyProjectsOnce()
+      .then(setProjects)
+      .catch(() => {});
+  }, []);
 
-  const filtered = tools.filter(
-    (t) =>
-      (category === 'All Tools' || t.category === category || t.tags.includes(category as never)) &&
-      (!onlyFavorites || favorites.includes(t.id)) &&
-      `${t.name} ${t.description} ${t.category} ${t.backend}`.toLowerCase().includes(query.toLowerCase().trim())
-  );
+  useEffect(() => {
+    if (!notice) return;
+    const t = setTimeout(() => setNotice(''), 3000);
+    return () => clearTimeout(t);
+  }, [notice]);
 
-  const toggle = (id: ToolId) => {
+  const toggleFav = (id: ToolId) => {
     const next = favorites.includes(id) ? favorites.filter((x) => x !== id) : [...favorites, id];
     setFavorites(next);
-    write('kairo:favorites', next);
+    writeFavs(next);
   };
 
-  const gpuCount = tools.filter((t) => t.backend === 'webgl2').length;
+  const filteredTools = useMemo(() => {
+    const q = query.toLowerCase().trim();
+    return tools.filter((t) => {
+      if (view === 'favorites' && !favorites.includes(t.id)) return false;
+      if (view === 'discover' && category !== 'All' && t.category !== category) return false;
+      if (q && !`${t.name} ${t.description} ${t.category}`.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [view, category, query, favorites]);
+
+  const handleCreateProject = async (data: { name: string; engineId: ToolId; dimensions: SceneDimensions }) => {
+    const proj = createProject(data.engineId, {
+      name: data.name,
+      width: data.dimensions.width,
+      height: data.dimensions.height,
+    });
+    await persistProject(proj);
+    setProjects((prev) => [proj, ...prev]);
+    setDialogOpen(false);
+    navigate(projectRoute(proj.id, proj.activeSceneId));
+  };
+
+  const handleTemplate = async (tplId: string) => {
+    const tpl = PROJECT_TEMPLATES.find((t) => t.id === tplId);
+    if (!tpl) return;
+    const proj = createProject(tpl.engineId, {
+      name: tpl.name,
+      width: tpl.width,
+      height: tpl.height,
+      patch: tpl.patch,
+    });
+    await persistProject(proj);
+    setProjects((prev) => [proj, ...prev]);
+    navigate(projectRoute(proj.id, proj.activeSceneId));
+  };
+
+  const handleOpenTool = async (id: ToolId) => {
+    // Open matching latest project or navigate cleanly via legacy tool route
+    recordRecent(id);
+    navigate(routeFor(id));
+  };
+
+  const handleRenameProject = async (proj: Project) => {
+    const name = window.prompt('Rename project', proj.name);
+    if (!name || !name.trim()) return;
+    const updated = { ...proj, name: name.trim().slice(0, 80), updatedAt: Date.now() };
+    await persistProject(updated);
+    setProjects((prev) => prev.map((x) => (x.id === proj.id ? updated : x)));
+  };
+
+  const handleDuplicateProject = async (proj: Project) => {
+    const copy: Project = {
+      ...structuredClone(proj),
+      id: makeId('prj'),
+      name: `${proj.name} copy`.slice(0, 80),
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    await persistProject(copy);
+    setProjects((prev) => [copy, ...prev]);
+    setNotice(`Duplicated “${proj.name}”`);
+  };
+
+  const handleDeleteProject = async (proj: Project) => {
+    if (!window.confirm(`Delete project “${proj.name}”? This removes it from local browser storage.`)) return;
+    await deleteProjectById(proj.id);
+    setProjects((prev) => prev.filter((x) => x.id !== proj.id));
+    setNotice(`Deleted “${proj.name}”`);
+  };
 
   return (
-    <div className="gallery">
-      <header className="gallery-header">
+    <div className="home">
+      <header className="home-header">
         <a
-          className="gallery-brand"
+          className="home-brand"
           href={import.meta.env.BASE_URL}
           onClick={(e) => {
             e.preventDefault();
-            navigate(import.meta.env.BASE_URL);
+            setView('discover');
           }}
         >
           <KairoMark />
-          <strong>KAIRO</strong>
-          <small>STUDIO</small>
+          <span>Kairo Studio</span>
         </a>
 
-        <nav className="gallery-nav" aria-label="Main navigation">
+        <nav className="home-nav" aria-label="Main navigation">
           <button
             type="button"
-            className={`gallery-nav-item${!onlyFavorites ? ' active' : ''}`}
-            onClick={() => showFavorites(false)}
+            className={`home-nav-btn${view === 'discover' ? ' active' : ''}`}
+            onClick={() => setView('discover')}
           >
-            Instruments
-            <span className="gallery-nav-count">{String(tools.length).padStart(2, '0')}</span>
+            Discover
           </button>
           <button
             type="button"
-            className={`gallery-nav-item${onlyFavorites ? ' active' : ''}`}
-            onClick={() => showFavorites(!onlyFavorites)}
+            className={`home-nav-btn${view === 'projects' ? ' active' : ''}`}
+            onClick={() => setView('projects')}
+          >
+            Projects
+          </button>
+          <button
+            type="button"
+            className={`home-nav-btn${view === 'favorites' ? ' active' : ''}`}
+            onClick={() => setView('favorites')}
           >
             Favorites
-            <span className="gallery-nav-count">{String(favorites.length).padStart(2, '0')}</span>
           </button>
         </nav>
 
-        <div className="gallery-header-right">
-          <span className="gallery-meta-tag">
-            <span className="gallery-meta-dot" />
-            LOCAL-FIRST · WEBGL2 / SVG
-          </span>
+        <div className="home-header-actions">
           <ThemeControl />
+          <button
+            type="button"
+            className="ui-btn ui-btn-primary"
+            onClick={() => setDialogOpen(true)}
+          >
+            <IconPlus />
+            New Project
+          </button>
         </div>
       </header>
 
-      <main className="gallery-main">
-        <section className="gallery-intro" id="about">
-          <div className="hero-copy">
-            <p className="hero-eyebrow">GENERATIVE GRAPHICS INSTRUMENT · V2</p>
-            <h1>
-              Procedural engines, <span>built for precision.</span>
-            </h1>
-            <p>
-              Nineteen real-time instruments combining WebGL2 fluid dynamics, ray-marched optics,
-              cellular fields, particle simulations, and deterministic vector geometry. Everything
-              runs and exports locally in your browser.
-            </p>
-            <div className="hero-actions">
-              <button
-                type="button"
-                className="ui-btn ui-btn-primary"
-                onClick={() => navigate(routeFor('LIQUID'))}
-              >
-                Open Fluid Lab
-              </button>
-              <button
-                type="button"
-                className="ui-btn"
-                onClick={() => navigate(routeFor('OPTICS'))}
-              >
-                Explore Optics
-              </button>
-              <button
-                type="button"
-                className="ui-btn ui-btn-ghost"
-                onClick={() => document.getElementById('instruments')?.scrollIntoView({ behavior: 'smooth' })}
-              >
-                Browse all ({tools.length})
-              </button>
-            </div>
-            <div className="hero-specs">
-              <span><strong>{tools.length}</strong> Engines</span>
-              <span><strong>{gpuCount}</strong> WebGL2 Shaders</span>
-              <span><strong>12</strong> Procedural Materials</span>
-              <span><strong>PNG / GIF / WebM / MP4 / SVG</strong></span>
-            </div>
-          </div>
-
-          <div className="hero-stage">
-            <HeroStudyCanvas />
-            <div className="hero-stage-caption">
-              <span>LIVE HARMONIC STUDY</span>
-              <span>60 FPS · CANVAS 2D</span>
-            </div>
-          </div>
-        </section>
-
-        {recent.length > 0 && !query && !onlyFavorites && category === 'All Tools' && (
-          <div className="recent-strip">
-            <span className="recent-label">RECENT</span>
-            {recent.map((id) => {
-              const tool = tools.find((t) => t.id === id);
-              if (!tool) return null;
-              return (
-                <a
-                  key={id}
-                  className="recent-link"
-                  href={routeFor(id)}
-                  onClick={(e) => {
-                    e.preventDefault();
-                    navigate(routeFor(id));
-                  }}
-                >
-                  {tool.name}
-                  <IconArrowUpRight />
-                </a>
-              );
-            })}
-          </div>
-        )}
-
-        <div className="collection-bar" id="instruments">
-          <h2>
-            Instruments <span>{String(filtered.length).padStart(2, '0')} / {tools.length}</span>
-          </h2>
-          <label className="gallery-search">
-            <IconSearch />
-            <input
-              aria-label="Search instruments"
-              type="search"
-              placeholder="Search engines or backends…"
-              value={query}
-              onChange={(e) => search(e.target.value)}
-            />
-          </label>
-        </div>
-
-        <div className="filter-row" role="group" aria-label="Filter instruments by category">
-          {categories.map((c) => (
-            <button
-              key={c}
-              type="button"
-              aria-pressed={category === c}
-              className={`filter-btn${category === c ? ' selected' : ''}`}
-              onClick={() => choose(c)}
-            >
-              {c}
-            </button>
-          ))}
-          <button
-            type="button"
-            className={`filter-btn filter-fav${onlyFavorites ? ' selected' : ''}`}
-            aria-pressed={onlyFavorites}
-            onClick={() => showFavorites(!onlyFavorites)}
-          >
-            <IconHeart filled={onlyFavorites} />
-            Favorites
-          </button>
-        </div>
-
-        {filtered.length === 0 ? (
-          <div className="empty-state">
-            <h3>No matching instruments.</h3>
-            <p>Adjust your search query or category filter.</p>
-            <button
-              type="button"
-              className="ui-btn"
-              onClick={() => {
-                choose('All Tools');
-                search('');
-                showFavorites(false);
-              }}
-            >
-              Reset filters
-            </button>
-          </div>
-        ) : (
-          <div className="gallery-grid">
-            {filtered.map((tool, i) => (
-              <article className="instrument-card" key={tool.id}>
-                <a
-                  className="instrument-thumb"
-                  href={routeFor(tool.id)}
-                  aria-label={`Open ${tool.name}`}
-                  onClick={(e) => {
-                    e.preventDefault();
-                    navigate(routeFor(tool.id));
-                  }}
-                >
-                  {NEW_TOOLS.has(tool.id) ? (
-                    <NewToolPreview id={tool.id} />
-                  ) : (
-                    <img
-                      src={tool.preview}
-                      alt={`${tool.name} preview`}
-                      loading={i < 6 ? 'eager' : 'lazy'}
-                    />
-                  )}
-                  <span className="thumb-index">{String(i + 1).padStart(2, '0')} · {tool.id}</span>
-                  <span className={`thumb-backend${tool.backend === 'webgl2' ? ' is-gpu' : ''}`}>
-                    {tool.backend === 'webgl2' ? 'WebGL2' : tool.backend === 'canvas2d' ? 'Canvas' : 'SVG'}
-                  </span>
-                </a>
-                <div className="instrument-body">
-                  <div className="instrument-top">
-                    <span className="instrument-cat">{tool.category}</span>
+      <main className="home-main">
+        {view !== 'projects' ? (
+          <>
+            <div className="home-toolbar">
+              <div className="home-categories" role="group" aria-label="Filter by category">
+                {view === 'discover' &&
+                  categories.map((cat) => (
                     <button
+                      key={cat}
                       type="button"
-                      className={`instrument-fav${favorites.includes(tool.id) ? ' active' : ''}`}
-                      aria-label={`${favorites.includes(tool.id) ? 'Remove' : 'Add'} ${tool.name} favorite`}
-                      aria-pressed={favorites.includes(tool.id)}
-                      onClick={() => toggle(tool.id)}
+                      className={`cat-btn${category === cat ? ' active' : ''}`}
+                      aria-pressed={category === cat}
+                      onClick={() => setCategory(cat)}
                     >
-                      <IconHeart filled={favorites.includes(tool.id)} />
+                      {cat}
                     </button>
-                  </div>
-                  <h3>
-                    <a
-                      href={routeFor(tool.id)}
-                      onClick={(e) => {
-                        e.preventDefault();
-                        navigate(routeFor(tool.id));
-                      }}
-                    >
-                      {tool.name}
-                    </a>
-                    <IconArrowUpRight />
-                  </h3>
-                  <p>{tool.description}</p>
+                  ))}
+              </div>
+
+              <label className="home-search">
+                <IconSearch />
+                <input
+                  aria-label="Search engines"
+                  type="search"
+                  placeholder="Search…"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                />
+              </label>
+            </div>
+
+            {filteredTools.length === 0 ? (
+              <div className="empty-state">
+                <h3>{view === 'favorites' ? 'No favorites yet' : 'No matching engines'}</h3>
+                <p>
+                  {view === 'favorites'
+                    ? 'Star any engine in Discover to pin it here.'
+                    : 'Try another search term or category.'}
+                </p>
+                <button
+                  type="button"
+                  className="ui-btn"
+                  onClick={() => {
+                    setCategory('All');
+                    setQuery('');
+                    setView('discover');
+                  }}
+                >
+                  Browse engines
+                </button>
+              </div>
+            ) : (
+              <div className="engine-grid">
+                {filteredTools.map((tool) => {
+                  const isFav = favorites.includes(tool.id);
+                  return (
+                    <article className="engine-card" key={tool.id}>
+                      <a
+                        className="engine-thumb"
+                        href={routeFor(tool.id)}
+                        aria-label={`Open ${tool.name}`}
+                        onClick={(e) => {
+                          e.preventDefault();
+                          void handleOpenTool(tool.id);
+                        }}
+                      >
+                        <EnginePreview id={tool.id} />
+                      </a>
+                      <div className="engine-meta">
+                        <div className="engine-meta-text">
+                          <h3>
+                            <a
+                              href={routeFor(tool.id)}
+                              onClick={(e) => {
+                                e.preventDefault();
+                                void handleOpenTool(tool.id);
+                              }}
+                            >
+                              {tool.name}
+                            </a>
+                          </h3>
+                          <p>{tool.description}</p>
+                        </div>
+                        <button
+                          type="button"
+                          className={`engine-fav-btn${isFav ? ' active' : ''}`}
+                          aria-label={`${isFav ? 'Remove' : 'Add'} ${tool.name} favorite`}
+                          aria-pressed={isFav}
+                          onClick={() => toggleFav(tool.id)}
+                        >
+                          <IconHeart filled={isFav} />
+                        </button>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </>
+        ) : (
+          <div className="projects-section">
+            <section>
+              <div className="projects-block-head">
+                <h2>Saved projects</h2>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button type="button" className="ui-btn" onClick={() => importRef.current?.click()}>
+                    <IconImport />
+                    Import JSON
+                  </button>
+                  <input
+                    ref={importRef}
+                    type="file"
+                    accept="application/json,.json"
+                    className="sr-only"
+                    onChange={async (e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = '';
+                      if (!f) return;
+                      try {
+                        const imported = parseImportedProject(await f.text());
+                        imported.id = makeId('prj');
+                        imported.updatedAt = Date.now();
+                        await persistProject(imported);
+                        setProjects((prev) => [imported, ...prev]);
+                        setNotice(`Imported “${imported.name}”`);
+                      } catch {
+                        setNotice('Invalid project JSON file.');
+                      }
+                    }}
+                  />
                 </div>
-              </article>
-            ))}
+              </div>
+
+              {projects.length === 0 ? (
+                <div className="empty-state">
+                  <h3>No saved projects</h3>
+                  <p>Create a project or start from a template below.</p>
+                  <button type="button" className="ui-btn ui-btn-primary" onClick={() => setDialogOpen(true)}>
+                    New Project
+                  </button>
+                </div>
+              ) : (
+                <div className="project-grid">
+                  {projects.map((proj) => {
+                    const activeScene = proj.scenes.find((s) => s.id === proj.activeSceneId) ?? proj.scenes[0];
+                    return (
+                      <article className="project-card" key={proj.id}>
+                        <div className="project-card-top">
+                          <div>
+                            <h3>{proj.name}</h3>
+                            <p className="project-card-sub">
+                              {proj.scenes.length} {proj.scenes.length === 1 ? 'scene' : 'scenes'} · {activeScene.dimensions.width}×{activeScene.dimensions.height}
+                            </p>
+                          </div>
+                        </div>
+                        <div className="project-card-actions">
+                          <button
+                            type="button"
+                            className="ui-btn ui-btn-primary ui-btn-sm"
+                            onClick={() => navigate(projectRoute(proj.id, activeScene.id))}
+                          >
+                            Open
+                          </button>
+                          <button type="button" className="ui-icon-btn" aria-label="Rename project" onClick={() => void handleRenameProject(proj)}>
+                            <IconEdit />
+                          </button>
+                          <button type="button" className="ui-icon-btn" aria-label="Duplicate project" onClick={() => void handleDuplicateProject(proj)}>
+                            <IconCopy />
+                          </button>
+                          <button
+                            type="button"
+                            className="ui-icon-btn"
+                            aria-label="Export project JSON"
+                            onClick={() => downloadJson(serializeProjectV3(proj), `${proj.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.json`)}
+                          >
+                            <IconExport />
+                          </button>
+                          <button type="button" className="ui-icon-btn" aria-label="Delete project" onClick={() => void handleDeleteProject(proj)}>
+                            <IconTrash />
+                          </button>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+
+            <section>
+              <div className="projects-block-head">
+                <h2>Templates</h2>
+              </div>
+              <div className="template-grid">
+                {PROJECT_TEMPLATES.map((tpl) => (
+                  <button
+                    key={tpl.id}
+                    type="button"
+                    className="template-card"
+                    onClick={() => void handleTemplate(tpl.id)}
+                  >
+                    <strong>{tpl.name}</strong>
+                    <span>{tpl.description}</span>
+                  </button>
+                ))}
+              </div>
+            </section>
           </div>
         )}
-
-        <footer className="gallery-footer">
-          <div className="footer-meta">
-            <span>KAIRO STUDIO · LOCAL-FIRST GENERATIVE WORKSPACE</span>
-            <nav aria-label="Footer navigation">
-              <a
-                href="#about"
-                onClick={(e) => {
-                  e.preventDefault();
-                  document.getElementById('about')?.scrollIntoView({ behavior: 'smooth' });
-                }}
-              >
-                Top
-              </a>
-              <a
-                href="#instruments"
-                onClick={(e) => {
-                  e.preventDefault();
-                  document.getElementById('instruments')?.scrollIntoView({ behavior: 'smooth' });
-                }}
-              >
-                Instruments
-              </a>
-              <a href="https://github.com/Harsha754-ml/kairo-studio" target="_blank" rel="noreferrer">
-                GitHub ↗
-              </a>
-            </nav>
-            <span>© {new Date().getFullYear()} KAIRO</span>
-          </div>
-          <div className="footer-wordmark" role="img" aria-label="KAIRO">
-            {['K', 'A', 'I', 'R', 'O'].map((letter) => (
-              <span key={letter} aria-hidden="true">
-                {letter}
-              </span>
-            ))}
-          </div>
-        </footer>
       </main>
+
+      <footer className="home-footer">
+        <span>Kairo Studio</span>
+        <div style={{ display: 'flex', gap: 16 }}>
+          <a
+            href="#/design-system"
+            onClick={(e) => {
+              e.preventDefault();
+              navigate(`${import.meta.env.BASE_URL}#/design-system`);
+            }}
+          >
+            Design system
+          </a>
+          <a href="https://github.com/Harsha754-ml/kairo-studio" target="_blank" rel="noreferrer">
+            GitHub
+          </a>
+        </div>
+      </footer>
+
+      {dialogOpen && (
+        <SceneDialog
+          mode="new-project"
+          initialName="Untitled project"
+          onCancel={() => setDialogOpen(false)}
+          onConfirm={(d) => void handleCreateProject(d)}
+        />
+      )}
+
+      {notice && <div className="ui-toast" role="status">{notice}</div>}
     </div>
   );
 }
