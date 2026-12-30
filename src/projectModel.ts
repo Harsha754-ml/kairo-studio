@@ -9,14 +9,35 @@ export const BLEND_MODES = [
   'overlay',
   'lighten',
   'darken',
+  'color-dodge',
+  'color-burn',
+  'hard-light',
+  'soft-light',
   'difference',
+  'exclusion',
+  'hue',
+  'saturation',
+  'color',
+  'luminosity',
 ] as const;
 
 export type BlendMode = typeof BLEND_MODES[number];
 
+export const LAYER_KINDS = [
+  'engine',
+  'type',
+  'media',
+  'shape',
+  'background',
+  'adjustment',
+] as const;
+
+export type LayerKind = typeof LAYER_KINDS[number];
+
 export const LOOP_MODES = [
   'periodic',
   'restart',
+  'reverse',
   'pingpong',
   'freeze',
   'stretch',
@@ -38,22 +59,44 @@ export const interactionEventSchema = z.object({
 export type InteractionEvent = z.infer<typeof interactionEventSchema>;
 
 export const keyframeEntrySchema = z.object({
+  id: z.string().optional(),
   time: z.number().min(0),
-  value: z.number(),
+  value: z.union([z.number(), z.string(), z.boolean()]),
 });
 
 export const keyframeTrackSchema = z.object({
   key: z.string(),
-  ease: z.enum(['linear', 'hold', 'ease-in-out']).default('linear'),
+  kind: z.enum(['number', 'color', 'discrete']).optional(),
+  ease: z.enum(['linear', 'hold', 'ease-in', 'ease-out', 'ease-in-out', 'bezier']).default('linear'),
+  bezier: z.tuple([z.number(), z.number(), z.number(), z.number()]).optional(),
+  muted: z.boolean().optional(),
   keys: z.array(keyframeEntrySchema),
 });
 
 export type SerializedTrack = z.infer<typeof keyframeTrackSchema>;
 
+export const modifierSchema = z.object({
+  id: z.string(),
+  param: z.string(),
+  kind: z.enum(['sine', 'triangle', 'saw', 'noise', 'pulse', 'spring']).default('sine'),
+  mode: z.enum(['add', 'multiply', 'replace']).default('add'),
+  enabled: z.boolean().default(true),
+  speed: z.number().min(0).max(10).default(1),
+  frequency: z.number().min(0.05).max(20).default(1),
+  amplitude: z.number().min(0).max(500).default(20),
+  phase: z.number().min(0).max(360).default(0),
+  min: z.number().optional(),
+  max: z.number().optional(),
+  seed: z.number().int().default(42),
+});
+
+export type SerializedModifier = z.infer<typeof modifierSchema>;
+
 export const dimensionsSchema = z.object({
   width: z.number().int().min(64).max(8192).default(1080),
   height: z.number().int().min(64).max(8192).default(1080),
   aspectLock: z.boolean().default(true),
+  dpi: z.number().int().min(36).max(1200).optional(),
 });
 
 export type SceneDimensions = z.infer<typeof dimensionsSchema>;
@@ -61,7 +104,9 @@ export type SceneDimensions = z.infer<typeof dimensionsSchema>;
 export const layerTransformSchema = z.object({
   x: z.number().min(-2).max(2).default(0),
   y: z.number().min(-2).max(2).default(0),
-  scale: z.number().min(0.1).max(4).default(1),
+  scale: z.number().min(0.05).max(8).default(1),
+  scaleX: z.number().min(0.05).max(8).optional(),
+  scaleY: z.number().min(0.05).max(8).optional(),
   rotation: z.number().min(-360).max(360).default(0),
 });
 
@@ -70,13 +115,28 @@ export type LayerTransform = z.infer<typeof layerTransformSchema>;
 export const layerSchema = z.object({
   id: z.string().min(1),
   name: z.string().min(1).max(64),
+  kind: z.enum(LAYER_KINDS).optional(),
   engineId: z.enum(TOOL_IDS),
   enabled: z.boolean().default(true),
+  locked: z.boolean().optional(),
   opacity: z.number().min(0).max(1).default(1),
   blendMode: z.enum(BLEND_MODES).default('source-over'),
   transform: layerTransformSchema.default({ x: 0, y: 0, scale: 1, rotation: 0 }),
+  maskMode: z.enum(['none', 'alpha', 'luminance', 'alpha-inv']).optional(),
+  maskLayerId: z.string().optional(),
+  adjustmentVariant: z.string().optional(),
+  adjustmentAmount: z.number().min(0).max(1).optional(),
+  backgroundVariant: z.string().optional(),
+  objectVariant: z.string().optional(),
+  shapeKind: z.enum(['circle', 'ring', 'square', 'triangle', 'hex', 'star', 'cross', 'arch']).optional(),
+  mediaAssetId: z.string().optional(),
+  mediaTint: z.string().optional(),
+  mediaPreserveColor: z.boolean().optional(),
+  mediaFit: z.enum(['fit', 'fill', 'stretch']).optional(),
+  typeConfig: z.record(z.string(), z.unknown()).optional(),
   params: paramsSchema,
   keyframes: z.array(keyframeTrackSchema).default([]),
+  modifiers: z.array(modifierSchema).optional(),
   interactionLog: z.array(interactionEventSchema).max(2000).default([]),
   assetRefs: z.array(z.string()).default([]),
 });
@@ -90,12 +150,16 @@ export const timelineSchema = z.object({
   workEnd: z.number().min(0.1).default(10),
   loopMode: z.enum(LOOP_MODES).default('periodic'),
   playbackRate: z.number().min(0.1).max(4).default(1),
+  modifierSpeed: z.number().min(0).max(4).optional(),
+  snapToFrames: z.boolean().optional(),
 });
 
 export type SceneTimeline = z.infer<typeof timelineSchema>;
 
 export const exportSettingsSchema = z.object({
-  format: z.enum(['png', 'jpeg', 'webp', 'svg', 'gif', 'mp4', 'webm', 'png-sequence', 'json']).default('png'),
+  format: z
+    .enum(['png', 'jpeg', 'webp', 'svg', 'animated-svg', 'gif', 'mp4', 'webm', 'png-sequence', 'jpeg-sequence', 'webp-sequence', 'svg-sequence', 'json', 'bundle'])
+    .default('png'),
   quality: z.number().min(0.1).max(1).default(0.92),
   bitrateMbps: z.number().min(0.5).max(50).default(8),
   fit: z.enum(['fit', 'fill', 'stretch']).default('fit'),
@@ -156,7 +220,8 @@ export interface DimensionPreset {
   ratioLabel: string;
   width: number;
   height: number;
-  group: 'Ratio' | 'Screen' | 'Social';
+  dpi?: number;
+  group: 'Ratio' | 'Screen' | 'Social' | 'Print';
 }
 
 export const DIMENSION_PRESETS: DimensionPreset[] = [
@@ -169,6 +234,10 @@ export const DIMENSION_PRESETS: DimensionPreset[] = [
   { id: 'wide-219', label: 'Ultrawide', ratioLabel: '21:9', width: 2560, height: 1080, group: 'Screen' },
   { id: 'classic-43', label: 'Classic 4:3', ratioLabel: '4:3', width: 1440, height: 1080, group: 'Ratio' },
   { id: 'photo-32', label: 'Photo 3:2', ratioLabel: '3:2', width: 1620, height: 1080, group: 'Ratio' },
+  { id: 'a4-300', label: 'A4 Print (300 DPI)', ratioLabel: '210×297mm', width: 2480, height: 3508, dpi: 300, group: 'Print' },
+  { id: 'a3-150', label: 'A3 Poster (150 DPI)', ratioLabel: '297×420mm', width: 1754, height: 2480, dpi: 150, group: 'Print' },
+  { id: 'letter-300', label: 'US Letter (300 DPI)', ratioLabel: '8.5×11in', width: 2550, height: 3300, dpi: 300, group: 'Print' },
+  { id: 'card-300', label: 'Business Card (300 DPI)', ratioLabel: '3.5×2in', width: 1050, height: 600, dpi: 300, group: 'Print' },
 ];
 
 export function computeAspectLabel(width: number, height: number): string {

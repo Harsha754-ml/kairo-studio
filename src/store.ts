@@ -104,7 +104,7 @@ export const useStore = create<State>((set) => ({
 }));
 
 const DB_NAME = 'kairo-studio';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 export async function db(): Promise<IDBDatabase> {
   return new Promise<IDBDatabase>((resolve, reject) => {
@@ -112,6 +112,9 @@ export async function db(): Promise<IDBDatabase> {
     r.onupgradeneeded = () => {
       if (!r.result.objectStoreNames.contains('projects')) {
         r.result.createObjectStore('projects');
+      }
+      if (!r.result.objectStoreNames.contains('v3_projects')) {
+        r.result.createObjectStore('v3_projects');
       }
     };
     r.onsuccess = () => resolve(r.result);

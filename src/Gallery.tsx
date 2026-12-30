@@ -18,6 +18,11 @@ import {
   migrateLegacyProjectsOnce,
   persistProject,
 } from './projectStore';
+import { importProjectBundle } from './assets/projectBundle';
+import { EFFECT_FAMILIES } from './effects/registry';
+import { instantiatePresetScene, KAIRO_PRESETS } from './presets/kairoPresets';
+import { CommandSearch, FOCUSED_TOOLS } from './components/CommandSearch';
+import { PresetThumb } from './components/PresetThumb';
 import { SceneDialog } from './components/SceneDialog';
 import {
   IconCopy,
@@ -31,7 +36,7 @@ import {
 } from './components/Icons';
 import './gallery.css';
 
-type HomeView = 'discover' | 'projects' | 'favorites';
+type HomeView = 'discover' | 'presets' | 'projects' | 'favorites';
 
 const readFavs = (): ToolId[] => {
   try {
@@ -113,12 +118,25 @@ function downloadJson(text: string, filename: string) {
 export default function Gallery({ navigate }: { navigate: (path: string) => void }) {
   const [view, setView] = useState<HomeView>('discover');
   const [category, setCategory] = useState<string>('All');
+  const [presetFamily, setPresetFamily] = useState<string>('all');
   const [query, setQuery] = useState('');
   const [favorites, setFavorites] = useState<ToolId[]>(() => readFavs());
   const [projects, setProjects] = useState<Project[]>([]);
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
   const [notice, setNotice] = useState('');
   const importRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSearchOpen((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   useEffect(() => {
     migrateLegacyProjectsOnce()
@@ -148,6 +166,27 @@ export default function Gallery({ navigate }: { navigate: (path: string) => void
     });
   }, [view, category, query, favorites]);
 
+  const filteredPresets = useMemo(() => {
+    const q = query.toLowerCase().trim();
+    return KAIRO_PRESETS.filter((p) => {
+      if (presetFamily !== 'all' && p.family !== presetFamily) return false;
+      if (q && !`${p.name} ${p.description} ${p.family} ${p.tags.join(' ')}`.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [presetFamily, query]);
+
+  const handleOpenPreset = async (presetId: string) => {
+    const preset = KAIRO_PRESETS.find((p) => p.id === presetId);
+    if (!preset) return;
+    const proj = createProject('TYPE', { name: preset.name, width: preset.width, height: preset.height });
+    const scene = instantiatePresetScene(preset);
+    proj.scenes = [scene];
+    proj.activeSceneId = scene.id;
+    await persistProject(proj);
+    setProjects((prev) => [proj, ...prev]);
+    navigate(projectRoute(proj.id, scene.id));
+  };
+
   const handleCreateProject = async (data: { name: string; engineId: ToolId; dimensions: SceneDimensions }) => {
     const proj = createProject(data.engineId, {
       name: data.name,
@@ -175,7 +214,6 @@ export default function Gallery({ navigate }: { navigate: (path: string) => void
   };
 
   const handleOpenTool = async (id: ToolId) => {
-    // Open matching latest project or navigate cleanly via legacy tool route
     recordRecent(id);
     navigate(routeFor(id));
   };
@@ -233,6 +271,13 @@ export default function Gallery({ navigate }: { navigate: (path: string) => void
           </button>
           <button
             type="button"
+            className={`home-nav-btn${view === 'presets' ? ' active' : ''}`}
+            onClick={() => setView('presets')}
+          >
+            Presets
+          </button>
+          <button
+            type="button"
             className={`home-nav-btn${view === 'projects' ? ' active' : ''}`}
             onClick={() => setView('projects')}
           >
@@ -248,6 +293,15 @@ export default function Gallery({ navigate }: { navigate: (path: string) => void
         </nav>
 
         <div className="home-header-actions">
+          <button
+            type="button"
+            className="ui-icon-btn"
+            aria-label="Command search"
+            title="Command search (Ctrl+K)"
+            onClick={() => setSearchOpen(true)}
+          >
+            <IconSearch />
+          </button>
           <ThemeControl />
           <button
             type="button"
@@ -261,8 +315,79 @@ export default function Gallery({ navigate }: { navigate: (path: string) => void
       </header>
 
       <main className="home-main">
-        {view !== 'projects' ? (
+        {view === 'presets' ? (
           <>
+            <div className="home-toolbar">
+              <div className="home-categories" role="group" aria-label="Filter presets by family">
+                <button
+                  type="button"
+                  className={`cat-btn${presetFamily === 'all' ? ' active' : ''}`}
+                  onClick={() => setPresetFamily('all')}
+                >
+                  All
+                </button>
+                {EFFECT_FAMILIES.map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    className={`cat-btn${presetFamily === f.id ? ' active' : ''}`}
+                    onClick={() => setPresetFamily(f.id)}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+              <label className="home-search">
+                <IconSearch />
+                <input
+                  aria-label="Search presets"
+                  type="search"
+                  placeholder="Search presets…"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                />
+              </label>
+            </div>
+            <div className="engine-grid">
+              {filteredPresets.map((pr) => (
+                <article className="engine-card" key={pr.id}>
+                  <a
+                    className="engine-thumb"
+                    href={`${import.meta.env.BASE_URL}#/presets/${pr.id}`}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      void handleOpenPreset(pr.id);
+                    }}
+                  >
+                    <PresetThumb preset={pr} />
+                  </a>
+                  <div className="engine-meta">
+                    <div className="engine-meta-text">
+                      <h3>{pr.name}</h3>
+                      <p>{pr.description}</p>
+                    </div>
+                  </div>
+                </article>
+              ))}
+            </div>
+          </>
+        ) : view !== 'projects' ? (
+          <>
+            {view === 'discover' && (
+              <div className="focused-strip" aria-label="Focused tools">
+                {FOCUSED_TOOLS.map((ft) => (
+                  <button
+                    key={ft.id}
+                    type="button"
+                    className="focused-card"
+                    onClick={() => navigate(`${import.meta.env.BASE_URL}#/tools/${ft.id}`)}
+                  >
+                    <strong>{ft.name}</strong>
+                    <span>{ft.sub}</span>
+                  </button>
+                ))}
+              </div>
+            )}
             <div className="home-toolbar">
               <div className="home-categories" role="group" aria-label="Filter by category">
                 {view === 'discover' &&
@@ -474,6 +599,15 @@ export default function Gallery({ navigate }: { navigate: (path: string) => void
         <span>Kairo Studio</span>
         <div style={{ display: 'flex', gap: 16 }}>
           <a
+            href="#/credits"
+            onClick={(e) => {
+              e.preventDefault();
+              navigate(`${import.meta.env.BASE_URL}#/credits`);
+            }}
+          >
+            Credits
+          </a>
+          <a
             href="#/design-system"
             onClick={(e) => {
               e.preventDefault();
@@ -496,6 +630,13 @@ export default function Gallery({ navigate }: { navigate: (path: string) => void
           onConfirm={(d) => void handleCreateProject(d)}
         />
       )}
+
+      <CommandSearch
+        open={searchOpen}
+        onClose={() => setSearchOpen(false)}
+        navigate={navigate}
+        onApplyPreset={(pr) => void handleOpenPreset(pr.id)}
+      />
 
       {notice && <div className="ui-toast" role="status">{notice}</div>}
     </div>

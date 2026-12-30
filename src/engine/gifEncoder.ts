@@ -107,7 +107,7 @@ function lzwEncode(indices: Uint8Array, minCodeSize = 8): number[] {
       emit(prefix);
       if (nextCode < 4096) {
         table.set(key, nextCode++);
-        if (nextCode > 1 << codeSize && codeSize < 12) codeSize++;
+        if (nextCode > (1 << codeSize) && codeSize < 12) codeSize++;
       } else {
         emit(clearCode);
         resetTable();

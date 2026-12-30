@@ -185,8 +185,10 @@ export default function Editor({
   const timeline = scene.timeline;
   const tracks: Tracks = layer.keyframes.map((t) => ({
     key: t.key as AnimKey,
-    ease: t.ease as Ease,
-    keys: t.keys,
+    ease: (['linear', 'hold', 'ease-in-out'].includes(t.ease) ? t.ease : 'linear') as Ease,
+    keys: t.keys
+      .filter((k) => typeof k.value === 'number')
+      .map((k) => ({ time: k.time, value: Number(k.value) })),
   }));
 
   // Persist workspace preferences

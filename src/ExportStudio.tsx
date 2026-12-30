@@ -3,9 +3,9 @@ import { applyTracks } from './keyframes';
 import { renderPngSequence } from './sequenceExport';
 import { compositionTime, type RangeMode } from './exportTiming';
 import { renderVideo, supportedVideoCodec } from './videoExport';
-import { getActiveLayer, getActiveScene, serializeProjectV3, type InteractionEvent } from './projectModel';
-import { loadProjectById } from './projectStore';
-import { exportProjectJson, restoreParams } from './store';
+import { createProject, getActiveLayer, getActiveScene, serializeProjectV3, type InteractionEvent } from './projectModel';
+import { listProjects, loadProjectById } from './projectStore';
+import { exportProjectJson } from './store';
 import { loadRenderer } from './renderer';
 import { getAnyExportSnapshot, getExportSnapshot, type ExportSnapshot } from './exportSnapshot';
 import { getToolInfo, projectRoute, routeFor, type ToolId } from './registry';
@@ -14,11 +14,15 @@ import { createLiveEngine, hasLiveEngine } from './engine/liveRegistry';
 import { applyMaterialOverlay } from './engine/materials';
 import { encodeAnimatedGif } from './engine/gifEncoder';
 import { detectCapabilities } from './engine/capabilities';
+import { applyDpiToPngBlob } from './export/pngMetadata';
+import { buildAnimatedSvg } from './export/animatedSvg';
+import { exportProjectBundle } from './assets/projectBundle';
+import { renderQueue, type RenderJob } from './export/renderQueue';
 import { IconBack, IconExport, IconStepBack, IconStepForward } from './components/Icons';
 import type { LiveEngine, PointerState } from './engine/types';
 import './exportStudio.css';
 
-type Format = 'png' | 'jpeg' | 'webp' | 'svg' | 'gif' | 'mp4' | 'webm' | 'png-sequence' | 'json';
+type Format = 'png' | 'jpeg' | 'webp' | 'svg' | 'animated-svg' | 'gif' | 'mp4' | 'webm' | 'png-sequence' | 'jpeg-sequence' | 'webp-sequence' | 'svg-sequence' | 'json' | 'bundle';
 
 function framed(svg: string, w: number, h: number, fit: string, bg: string | null) {
   const inner = svg.replace(
@@ -113,10 +117,14 @@ export default function ExportStudio({
   const [rangeEnd, setRangeEnd] = useState(initialSnap?.workEnd ?? 10);
   const [rangeMode, setRangeMode] = useState<RangeMode>('repeat');
   const [bitrate, setBitrate] = useState(8);
+  const [dpi, setDpi] = useState(initialSnap?.width && initialSnap.width >= 2400 ? 300 : 72);
+  const [jobs, setJobs] = useState<RenderJob[]>([]);
   const [codec, setCodec] = useState<Awaited<ReturnType<typeof supportedVideoCodec>>>(null);
   const [checkingCodec, setCheckingCodec] = useState(false);
   const [progress, setProgress] = useState<{ current: number; total: number } | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => renderQueue.subscribe(setJobs), []);
 
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const previewEngineRef = useRef<LiveEngine | null>(null);
@@ -134,7 +142,11 @@ export default function ExportStudio({
           const ly = getActiveLayer(sc);
           setSnapshot({
             params: ly.params,
-            tracks: ly.keyframes.map((t) => ({ key: t.key as never, ease: t.ease, keys: t.keys })),
+            tracks: ly.keyframes.map((t) => ({
+              key: t.key as never,
+              ease: (['linear', 'hold', 'ease-in-out'].includes(t.ease) ? t.ease : 'linear') as 'linear' | 'hold' | 'ease-in-out',
+              keys: t.keys.filter((k) => typeof k.value === 'number').map((k) => ({ time: k.time, value: Number(k.value) })),
+            })),
             frame: 0,
             fps: sc.timeline.fps,
             duration: sc.timeline.duration,
@@ -159,23 +171,41 @@ export default function ExportStudio({
           setVideoDuration(Math.max(0.5, sc.timeline.workEnd - sc.timeline.workStart));
         }
       } else if (toolId && !snapshot) {
-        const res = await restoreParams(toolId).catch(() => null);
-        if (active && res) {
+        const all = await listProjects().catch(() => []);
+        const match = all.find((pr) => getActiveLayer(getActiveScene(pr)).engineId === toolId) ?? createProject(toolId);
+        if (active) {
+          const sc = getActiveScene(match);
+          const ly = getActiveLayer(sc);
+          setLoadedProject(match);
           setSnapshot({
-            params: res.data,
-            tracks: [],
+            params: ly.params,
+            tracks: ly.keyframes.map((t) => ({
+              key: t.key as never,
+              ease: (['linear', 'hold', 'ease-in-out'].includes(t.ease) ? t.ease : 'linear') as 'linear' | 'hold' | 'ease-in-out',
+              keys: t.keys.filter((k) => typeof k.value === 'number').map((k) => ({ time: k.time, value: Number(k.value) })),
+            })),
             frame: 0,
-            fps: 30,
-            duration: 10,
-            workStart: 0,
-            workEnd: 10,
-            width: 1080,
-            height: 1080,
-            background: res.data.background,
+            fps: sc.timeline.fps,
+            duration: sc.timeline.duration,
+            workStart: sc.timeline.workStart,
+            workEnd: sc.timeline.workEnd,
+            projectId: match.id,
+            projectName: match.name,
+            sceneId: sc.id,
+            sceneName: sc.name,
+            width: sc.dimensions.width,
+            height: sc.dimensions.height,
+            background: sc.background,
+            loopMode: sc.timeline.loopMode,
+            interactionLog: ly.interactionLog,
           });
-          setWidth(1080);
-          setHeight(1080);
-          setMatteColor(res.data.background);
+          setWidth(sc.dimensions.width);
+          setHeight(sc.dimensions.height);
+          setMatteColor(sc.background);
+          setVideoFps(sc.timeline.fps);
+          setRangeStart(sc.timeline.workStart);
+          setRangeEnd(sc.timeline.workEnd);
+          setVideoDuration(Math.max(0.5, sc.timeline.workEnd - sc.timeline.workStart));
         }
       }
     };
@@ -205,11 +235,13 @@ export default function ExportStudio({
   }, [activeTool]);
 
   const isVideo = format === 'mp4' || format === 'webm';
-  const isSequence = format === 'png-sequence';
+  const isSequence = format === 'png-sequence' || format === 'jpeg-sequence' || format === 'webp-sequence' || format === 'svg-sequence';
   const isGif = format === 'gif';
-  const isJson = format === 'json';
+  const isBundle = format === 'bundle';
+  const isAnimatedSvg = format === 'animated-svg';
+  const isJson = format === 'json' || isBundle;
   const isStill = format === 'png' || format === 'jpeg' || format === 'webp';
-  const temporal = isVideo || isSequence || isGif;
+  const temporal = isVideo || isSequence || isGif || isAnimatedSvg;
 
   useEffect(() => {
     if (!isVideo) {
@@ -343,7 +375,7 @@ export default function ExportStudio({
   const validExport =
     isJson ||
     (validDims &&
-      (format !== 'svg' || vectorCompatible) &&
+      ((format !== 'svg' && format !== 'animated-svg' && format !== 'svg-sequence') || vectorCompatible) &&
       (!temporal || (validDuration && validRange && validGif && validSequence && (!isVideo || Boolean(codec)))));
 
   const estSize = useMemo(() => {
@@ -391,6 +423,26 @@ export default function ExportStudio({
     if (!snapshot) return;
     const safeName = filename.trim().replace(/[^a-z0-9._-]+/gi, '-').replace(/^\.+/, '') || 'kairo-artwork';
 
+    if (isBundle) {
+      if (!loadedProject) {
+        setError('Open a saved project to export a self-contained ZIP bundle.');
+        return;
+      }
+      setBusy(true);
+      try {
+        const res = await exportProjectBundle(loadedProject);
+        trigger(res.blob, `${safeName}.kairo.zip`);
+        if (res.missingAssets.length) {
+          setError(`Bundle exported; missing local assets: ${res.missingAssets.join(', ')}`);
+        }
+      } catch (e) {
+        setError(e instanceof Error ? e.message : 'Bundle export failed.');
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+
     if (isJson) {
       const body = loadedProject
         ? serializeProjectV3(loadedProject)
@@ -411,6 +463,21 @@ export default function ExportStudio({
         return;
       }
 
+      if (format === 'animated-svg') {
+        const animSvg = await buildAnimatedSvg({
+          params: snapshot.params,
+          width,
+          height,
+          duration: videoDuration,
+          fps: videoFps,
+          samples: Math.min(24, Math.max(6, Math.round(videoDuration * 2))),
+          background: effectiveBg,
+          fit,
+        });
+        trigger(new Blob([animSvg], { type: 'image/svg+xml' }), `${safeName}-animated.svg`);
+        return;
+      }
+
       // Direct still-image fidelity using captured frame when available for stateful engines!
       if (isStill && isLive && snapshot.capturedFrameDataUrl && info.caps.stateReplay) {
         const img = new Image();
@@ -428,8 +495,9 @@ export default function ExportStudio({
           ctx.fillRect(0, 0, width, height);
         }
         ctx.drawImage(img, 0, 0, width, height);
-        const blob = await new Promise<Blob | null>((res) => out.toBlob(res, `image/${format}`, quality));
+        let blob = await new Promise<Blob | null>((res) => out.toBlob(res, `image/${format}`, quality));
         if (!blob) throw Error(`${format.toUpperCase()} encoding failed.`);
+        if (format === 'png') blob = await applyDpiToPngBlob(blob, dpi);
         trigger(blob, `${safeName}.${format === 'jpeg' ? 'jpg' : format}`);
         return;
       }
@@ -481,7 +549,7 @@ export default function ExportStudio({
       }
 
       // PNG sequence ZIP
-      if (isSequence && !isLive && draw) {
+      if (format === 'png-sequence' && !isLive && draw) {
         const controller = new AbortController();
         abortRef.current = controller;
         const blob = await renderPngSequence({
@@ -543,8 +611,9 @@ export default function ExportStudio({
           }
           octx.drawImage(gpuCanvas, 0, 0, width, height);
           if (p.material !== 'none') applyMaterialOverlay(octx, width, height, p, (frame / fps) * p.speed);
-          const blob = await new Promise<Blob | null>((res) => out.toBlob(res, `image/${format}`, quality));
+          let blob = await new Promise<Blob | null>((res) => out.toBlob(res, `image/${format}`, quality));
           if (!blob) throw Error(`${format.toUpperCase()} encoding failed.`);
+          if (format === 'png') blob = await applyDpiToPngBlob(blob, dpi);
           trigger(blob, `${safeName}.${format === 'jpeg' ? 'jpg' : format}`);
         } finally {
           eng.dispose();
@@ -599,7 +668,7 @@ export default function ExportStudio({
       }
 
       // Live PNG sequence ZIP
-      if (isSequence && isLive) {
+      if (format === 'png-sequence' && isLive) {
         const { zipSync } = await import('fflate');
         const controller = new AbortController();
         abortRef.current = controller;
@@ -633,6 +702,63 @@ export default function ExportStudio({
         return;
       }
 
+      // SVG / JPEG / WebP sequence ZIP
+      if (format === 'svg-sequence' || format === 'jpeg-sequence' || format === 'webp-sequence') {
+        const { zipSync } = await import('fflate');
+        const controller = new AbortController();
+        abortRef.current = controller;
+        const files: Record<string, Uint8Array> = {};
+        const enc = new TextEncoder();
+        const c = document.createElement('canvas');
+        c.width = width;
+        c.height = height;
+        const ctx = c.getContext('2d')!;
+        const eng = isLive ? await createLiveEngine(activeTool) : null;
+        if (eng) eng.mount(c);
+        try {
+          for (let i = 0; i < totalFrames; i++) {
+            if (controller.signal.aborted) throw new DOMException('Cancelled', 'AbortError');
+            const compTime = compositionTime(i, videoFps, rangeStart, rangeEnd, totalFrames, rangeMode);
+            const p = applyTracks(snapshot.params, snapshot.tracks, compTime);
+            const idxName = `frame-${String(i + 1).padStart(5, '0')}`;
+            if (format === 'svg-sequence' && draw) {
+              const svg = framed(draw(p, compTime * p.speed, snapshot.raster), width, height, fit, effectiveBg);
+              files[`${idxName}.svg`] = enc.encode(svg);
+            } else {
+              if (eng) {
+                eng.render({
+                  width, height, dpr: 1, time: compTime * p.speed, dt: 1 / videoFps, frame: i, playing: true,
+                  pointer: pointerAtTime(snapshot.interactionLog, compTime),
+                  params: { ...p, transparent: false }, raster: snapshot.raster, quality: 'high',
+                });
+              } else if (draw) {
+                const svg = framed(draw(p, compTime * p.speed, snapshot.raster), width, height, fit, effectiveBg ?? matteColor);
+                const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
+                try {
+                  const img = new Image();
+                  await new Promise<void>((res, rej) => { img.onload = () => res(); img.onerror = () => rej(Error('Sequence frame failed')); img.src = url; });
+                  ctx.fillStyle = effectiveBg ?? matteColor;
+                  ctx.fillRect(0, 0, width, height);
+                  ctx.drawImage(img, 0, 0, width, height);
+                } finally {
+                  URL.revokeObjectURL(url);
+                }
+              }
+              const mime = format === 'jpeg-sequence' ? 'image/jpeg' : 'image/webp';
+              const ext = format === 'jpeg-sequence' ? 'jpg' : 'webp';
+              const b = await new Promise<Blob | null>((res) => c.toBlob(res, mime, quality));
+              if (!b) throw Error(`${ext.toUpperCase()} encoding failed.`);
+              files[`${idxName}.${ext}`] = new Uint8Array(await b.arrayBuffer());
+            }
+            setProgress({ current: i + 1, total: totalFrames });
+          }
+          trigger(new Blob([zipSync(files, { level: 0 }) as BlobPart], { type: 'application/zip' }), `${safeName}.zip`);
+        } finally {
+          eng?.dispose();
+        }
+        return;
+      }
+
       // Standard SVG -> Raster still export
       if (!outputSvg) throw Error('Preview is not ready.');
       const url = URL.createObjectURL(new Blob([outputSvg], { type: 'image/svg+xml' }));
@@ -645,8 +771,9 @@ export default function ExportStudio({
         const ctx = canvas.getContext('2d')!;
         ctx.drawImage(img, 0, 0);
         if (snapshot.params.material !== 'none') applyMaterialOverlay(ctx, width, height, snapshot.params, (frame / fps) * snapshot.params.speed);
-        const blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, `image/${format}`, quality));
+        let blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, `image/${format}`, quality));
         if (!blob) throw Error(`${format.toUpperCase()} encoding unavailable.`);
+        if (format === 'png') blob = await applyDpiToPngBlob(blob, dpi);
         trigger(blob, `${safeName}.${format === 'jpeg' ? 'jpg' : format}`);
       } finally {
         URL.revokeObjectURL(url);
@@ -744,18 +871,35 @@ export default function ExportStudio({
                     <optgroup label="Animation">
                       <option value="gif">GIF</option>
                       <option value="png-sequence">PNG sequence (ZIP)</option>
+                      <option value="jpeg-sequence">JPEG sequence (ZIP)</option>
+                      <option value="webp-sequence">WebP sequence (ZIP)</option>
+                      {vectorCompatible && <option value="svg-sequence">SVG sequence (ZIP)</option>}
                     </optgroup>
                   )}
                   {vectorCompatible && (
                     <optgroup label="Vector">
-                      <option value="svg">SVG (pure vector)</option>
+                      <option value="svg">SVG (static pure vector)</option>
+                      {canAnimate && <option value="animated-svg">SVG (animated SMIL vector)</option>}
                     </optgroup>
                   )}
                   <optgroup label="Project">
                     <option value="json">JSON configuration</option>
+                    {loadedProject && <option value="bundle">Self-contained bundle (.kairo.zip)</option>}
                   </optgroup>
                 </select>
               </label>
+
+              {format === 'png' && (
+                <label>
+                  Print density (PNG pHYs)
+                  <select value={dpi} onChange={(e) => setDpi(Number(e.target.value))}>
+                    <option value={72}>72 DPI (Screen)</option>
+                    <option value={150}>150 DPI (Draft print)</option>
+                    <option value={300}>300 DPI (High-res print)</option>
+                    <option value={600}>600 DPI (Archival print)</option>
+                  </select>
+                </label>
+              )}
 
               {!isJson && (
                 <>
@@ -916,10 +1060,130 @@ export default function ExportStudio({
               {busy ? 'Rendering…' : `Download ${format.toUpperCase()}`}
             </button>
 
+            <button
+              type="button"
+              className="ui-btn"
+              disabled={!validExport || isJson}
+              onClick={() => {
+                const safeName = filename.trim().replace(/[^a-z0-9._-]+/gi, '-').replace(/^\.+/, '') || 'kairo-artwork';
+                renderQueue.enqueue({
+                  name: snapshot?.sceneName ?? info.name,
+                  format: format.toUpperCase(),
+                  dimensions: `${width}×${height}`,
+                  filename: `${safeName}.${format === 'jpeg' ? 'jpg' : format.includes('sequence') ? 'zip' : format === 'animated-svg' ? 'svg' : format}`,
+                  total: temporal ? totalFrames : 1,
+                  run: async ({ signal, progress: report }) => {
+                    report(0, temporal ? totalFrames : 1, 'Rendering');
+                    if (format === 'svg' && outputSvg) {
+                      report(1, 1, 'Complete');
+                      return new Blob([outputSvg], { type: 'image/svg+xml' });
+                    }
+                    if (format === 'animated-svg' && snapshot) {
+                      const s = await buildAnimatedSvg({ params: snapshot.params, width, height, duration: videoDuration, fps: videoFps, background: effectiveBg, fit });
+                      report(totalFrames, totalFrames, 'Complete');
+                      return new Blob([s], { type: 'image/svg+xml' });
+                    }
+                    if (isStill && snapshot) {
+                      const c = document.createElement('canvas');
+                      c.width = width;
+                      c.height = height;
+                      const ctx = c.getContext('2d')!;
+                      if (effectiveBg || format === 'jpeg') {
+                        ctx.fillStyle = effectiveBg ?? matteColor;
+                        ctx.fillRect(0, 0, width, height);
+                      }
+                      if (isLive && snapshot.capturedFrameDataUrl) {
+                        const img = new Image();
+                        await new Promise<void>((res, rej) => { img.onload = () => res(); img.onerror = () => rej(Error('Capture load failed')); img.src = snapshot.capturedFrameDataUrl!; });
+                        ctx.drawImage(img, 0, 0, width, height);
+                      } else if (outputSvg) {
+                        const url = URL.createObjectURL(new Blob([outputSvg], { type: 'image/svg+xml' }));
+                        try {
+                          const img = new Image();
+                          await new Promise<void>((res, rej) => { img.onload = () => res(); img.onerror = () => rej(Error('SVG load failed')); img.src = url; });
+                          ctx.drawImage(img, 0, 0, width, height);
+                        } finally {
+                          URL.revokeObjectURL(url);
+                        }
+                      }
+                      let b = await new Promise<Blob | null>((res) => c.toBlob(res, `image/${format}`, quality));
+                      if (!b) throw Error('Encoding failed.');
+                      if (format === 'png') b = await applyDpiToPngBlob(b, dpi);
+                      report(1, 1, 'Complete');
+                      return b;
+                    }
+                    if (isGif && snapshot) {
+                      const c = document.createElement('canvas');
+                      c.width = width; c.height = height;
+                      const ctx = c.getContext('2d')!;
+                      const framesData: Uint8ClampedArray[] = [];
+                      for (let i = 0; i < totalFrames; i++) {
+                        if (signal.aborted) throw new DOMException('Cancelled', 'AbortError');
+                        const compTime = compositionTime(i, videoFps, rangeStart, rangeEnd, totalFrames, rangeMode);
+                        const p = applyTracks(snapshot.params, snapshot.tracks, compTime);
+                        if (draw) {
+                          const svg = framed(draw(p, compTime * p.speed, snapshot.raster), width, height, fit, effectiveBg ?? matteColor);
+                          const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
+                          try {
+                            const img = new Image();
+                            await new Promise<void>((res, rej) => { img.onload = () => res(); img.onerror = () => rej(Error('Frame failed')); img.src = url; });
+                            ctx.fillStyle = effectiveBg ?? matteColor;
+                            ctx.fillRect(0, 0, width, height);
+                            ctx.drawImage(img, 0, 0, width, height);
+                          } finally {
+                            URL.revokeObjectURL(url);
+                          }
+                        }
+                        framesData.push(ctx.getImageData(0, 0, width, height).data);
+                        report(i + 1, totalFrames, 'Encoding GIF');
+                      }
+                      return encodeAnimatedGif(width, height, framesData, videoFps);
+                    }
+                    throw Error('Use the main Download button for this format.');
+                  },
+                });
+              }}
+            >
+              Add to Queue
+            </button>
+
             {busy && temporal && (
               <button type="button" className="ui-btn" onClick={() => abortRef.current?.abort()}>
                 Cancel
               </button>
+            )}
+
+            {jobs.length > 0 && (
+              <div className="rq-list" aria-label="Render queue">
+                {jobs.map((job) => (
+                  <div className="rq-item" key={job.id}>
+                    <div className="rq-head">
+                      <strong>{job.name} · {job.format}</strong>
+                      <span className="mono">{job.status}</span>
+                    </div>
+                    <div className="rq-bar">
+                      <div style={{ width: `${Math.round((job.current / Math.max(1, job.total)) * 100)}%` }} />
+                    </div>
+                    <div className="rq-head mono" style={{ fontSize: 10, color: 'var(--ink-secondary)' }}>
+                      <span>{job.stage} {job.bytes ? `· ${formatBytes(job.bytes)}` : ''}</span>
+                      <span>{job.etaMs !== null && job.status === 'running' ? `ETA ${(job.etaMs / 1000).toFixed(1)}s` : `${job.current}/${job.total}`}</span>
+                    </div>
+                    {job.error && <span style={{ color: 'var(--danger)' }}>{job.error}</span>}
+                    <div className="rq-actions">
+                      {job.status === 'running' || job.status === 'queued' ? (
+                        <button type="button" className="ui-btn ui-btn-sm" onClick={() => renderQueue.cancel(job.id)}>Cancel</button>
+                      ) : null}
+                      {job.status === 'completed' && job.downloadUrl && (
+                        <button type="button" className="ui-btn ui-btn-sm" onClick={() => renderQueue.download(job.id)}>Re-download</button>
+                      )}
+                      {job.status === 'failed' || job.status === 'cancelled' ? (
+                        <button type="button" className="ui-btn ui-btn-sm" onClick={() => renderQueue.retry(job.id)}>Retry</button>
+                      ) : null}
+                      <button type="button" className="ui-btn ui-btn-sm" onClick={() => renderQueue.remove(job.id)}>Remove</button>
+                    </div>
+                  </div>
+                ))}
+              </div>
             )}
           </div>
         </aside>
