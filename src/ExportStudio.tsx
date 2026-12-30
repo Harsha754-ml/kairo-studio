@@ -7,10 +7,11 @@ import { createProject, getActiveLayer, getActiveScene, serializeProjectV3, type
 import { listProjects, loadProjectById } from './projectStore';
 import { exportProjectJson } from './store';
 import { loadRenderer } from './renderer';
-import { getAnyExportSnapshot, getExportSnapshot, type ExportSnapshot } from './exportSnapshot';
+import { getExportSnapshot, getProjectExportSnapshot, type ExportSnapshot } from './exportSnapshot';
 import { getToolInfo, projectRoute, routeFor, type ToolId } from './registry';
 import { ThemeControl } from './ThemeControl';
 import { createLiveEngine, hasLiveEngine } from './engine/liveRegistry';
+import { isScenePureVector, type CompositorLayer, type CompositorSceneInput } from './engine/compositor';
 import { applyMaterialOverlay } from './engine/materials';
 import { encodeAnimatedGif } from './engine/gifEncoder';
 import { detectCapabilities } from './engine/capabilities';
@@ -18,6 +19,8 @@ import { applyDpiToPngBlob } from './export/pngMetadata';
 import { buildAnimatedSvg } from './export/animatedSvg';
 import { exportProjectBundle } from './assets/projectBundle';
 import { renderQueue, type RenderJob } from './export/renderQueue';
+import { runUnifiedSceneExport } from './export/unifiedRender';
+import { CompositorStage } from './components/CompositorStage';
 import { IconBack, IconExport, IconStepBack, IconStepForward } from './components/Icons';
 import type { LiveEngine, PointerState } from './engine/types';
 import './exportStudio.css';
@@ -90,7 +93,7 @@ export default function ExportStudio({
   toolId?: ToolId;
   navigate: (path: string) => void;
 }) {
-  const initialSnap = projectId ? getAnyExportSnapshot() : toolId ? getExportSnapshot(toolId) : undefined;
+  const initialSnap = projectId ? getProjectExportSnapshot(projectId) : toolId ? getExportSnapshot(toolId) : undefined;
   const [snapshot, setSnapshot] = useState<ExportSnapshot | undefined>(initialSnap);
   const [draw, setDraw] = useState<Awaited<ReturnType<typeof loadRenderer>> | null>(null);
   const [loadedProject, setLoadedProject] = useState<Awaited<ReturnType<typeof loadProjectById>>>(null);
@@ -130,14 +133,22 @@ export default function ExportStudio({
   const previewEngineRef = useRef<LiveEngine | null>(null);
   const caps = useMemo(() => detectCapabilities(), []);
 
-  // Load project or fallback tool if snapshot is missing (e.g., direct reload on export route)
+  // Load project or fallback tool strictly matching the current route identity (fixes K04)
   useEffect(() => {
     let active = true;
     const hydrate = async () => {
       if (projectId) {
         const proj = await loadProjectById(projectId).catch(() => null);
-        if (active && proj) setLoadedProject(proj);
-        if (!snapshot && proj && active) {
+        if (!active) return;
+        if (!proj) {
+          setSnapshot(undefined);
+          setLoadedProject(null);
+          setError(`Project “${projectId}” was not found in local storage.`);
+          return;
+        }
+        setLoadedProject(proj);
+        const snapValid = snapshot?.projectId === proj.id && snapshot?.sceneUpdatedAt === proj.updatedAt;
+        if (!snapValid) {
           const sc = getActiveScene(proj);
           const ly = getActiveLayer(sc);
           setSnapshot({
@@ -156,6 +167,8 @@ export default function ExportStudio({
             projectName: proj.name,
             sceneId: sc.id,
             sceneName: sc.name,
+            sceneUpdatedAt: proj.updatedAt,
+            scene: structuredClone(sc),
             width: sc.dimensions.width,
             height: sc.dimensions.height,
             background: sc.background,
@@ -165,6 +178,7 @@ export default function ExportStudio({
           setWidth(sc.dimensions.width);
           setHeight(sc.dimensions.height);
           setMatteColor(sc.background);
+          setFilename((sc.name || proj.name).toLowerCase().replace(/[^a-z0-9]+/g, '-'));
           setVideoFps(sc.timeline.fps);
           setRangeStart(sc.timeline.workStart);
           setRangeEnd(sc.timeline.workEnd);
@@ -193,6 +207,8 @@ export default function ExportStudio({
             projectName: match.name,
             sceneId: sc.id,
             sceneName: sc.name,
+            sceneUpdatedAt: match.updatedAt,
+            scene: structuredClone(sc),
             width: sc.dimensions.width,
             height: sc.dimensions.height,
             background: sc.background,
@@ -292,7 +308,40 @@ export default function ExportStudio({
     }
   }, [draw, snapshot, bgMode, frame, fps, canAlpha, isLive]);
 
-  const vectorCompatible = !isLive && rawSvg !== '' && !/<image\b/i.test(rawSvg) && info.caps.vectorExport;
+  const compositorInput = useMemo<CompositorSceneInput | null>(() => {
+    const sc = snapshot?.scene;
+    if (!sc) return null;
+    return {
+      width,
+      height,
+      background: bgMode === 'solid' ? matteColor : sc.background,
+      transparent: canAlpha && bgMode === 'transparent',
+      layers: sc.layers as unknown as CompositorLayer[],
+    };
+  }, [snapshot?.scene, width, height, bgMode, matteColor, canAlpha]);
+
+  const useCompositor = useMemo(() => {
+    if (!compositorInput) return false;
+    return (
+      compositorInput.layers.length > 1 ||
+      compositorInput.layers.some(
+        (l) =>
+          (l.kind && l.kind !== 'engine') ||
+          (l.maskMode && l.maskMode !== 'none') ||
+          l.transform.x !== 0 ||
+          l.transform.y !== 0 ||
+          l.transform.scale !== 1 ||
+          (l.transform.scaleX !== undefined && l.transform.scaleX !== 1) ||
+          (l.transform.scaleY !== undefined && l.transform.scaleY !== 1) ||
+          l.transform.rotation !== 0 ||
+          (l.modifiers && l.modifiers.length > 0)
+      )
+    );
+  }, [compositorInput]);
+
+  const vectorCompatible =
+    !useCompositor && !isLive && rawSvg !== '' && !/<image\b/i.test(rawSvg) && info.caps.vectorExport &&
+    (!compositorInput || isScenePureVector(compositorInput));
   const effectiveBg =
     bgMode === 'solid'
       ? matteColor
@@ -458,6 +507,36 @@ export default function ExportStudio({
 
     setBusy(true);
     try {
+      // Unified multi-layer / type / adjustment / object compositor export (K05)
+      if (useCompositor && compositorInput && format !== 'svg' && format !== 'animated-svg' && format !== 'svg-sequence') {
+        const controller = new AbortController();
+        abortRef.current = controller;
+        const blob = await runUnifiedSceneExport({
+          scene: compositorInput,
+          format: format as Parameters<typeof runUnifiedSceneExport>[0]['format'],
+          width,
+          height,
+          dpi,
+          quality,
+          fps: videoFps,
+          duration: videoDuration,
+          rangeStart,
+          rangeEnd,
+          loopMode: rangeMode === 'repeat' ? 'periodic' : rangeMode === 'pingpong' ? 'pingpong' : rangeMode === 'stretch' ? 'stretch' : 'freeze',
+          bitrateMbps: bitrate,
+          transparent: canAlpha && bgMode === 'transparent',
+          matteColor: effectiveBg ?? matteColor,
+          codec,
+          raster: snapshot.raster,
+          interactionLog: snapshot.interactionLog,
+          signal: controller.signal,
+          progress: (current, total) => setProgress({ current, total }),
+        });
+        const ext = format === 'jpeg' ? 'jpg' : format.includes('sequence') ? 'zip' : format;
+        trigger(blob, `${safeName}.${ext}`);
+        return;
+      }
+
       if (format === 'svg') {
         trigger(new Blob([outputSvg], { type: 'image/svg+xml' }), `${safeName}.svg`);
         return;
@@ -815,15 +894,31 @@ export default function ExportStudio({
           </div>
 
           <div className="export-preview">
-            <div className="export-art" style={{ aspectRatio: `${width} / ${height}` }}>
-              {isLive && snapshot?.capturedFrameDataUrl && isStill ? (
+            <div
+              className="export-art"
+              style={{
+                aspectRatio: `${width} / ${height}`,
+                ['--export-ar' as string]: width / Math.max(1, height),
+              }}
+            >
+              {useCompositor && compositorInput ? (
+                <CompositorStage
+                  scene={compositorInput}
+                  activeLayerId={snapshot?.scene?.activeLayerId ?? compositorInput.layers[0]?.id ?? ''}
+                  time={frame / fps}
+                  frame={frame}
+                  playing={false}
+                  raster={snapshot?.raster}
+                  quality="high"
+                />
+              ) : isLive && snapshot?.capturedFrameDataUrl && isStill ? (
                 <img src={snapshot.capturedFrameDataUrl} alt="Captured scene preview" />
               ) : isLive ? (
                 <canvas ref={previewCanvasRef} />
               ) : outputSvg ? (
                 <div dangerouslySetInnerHTML={{ __html: outputSvg }} />
               ) : (
-                <span className="export-hint">Preparing preview…</span>
+                <span className="export-hint">{error || 'Preparing preview…'}</span>
               )}
             </div>
           </div>
@@ -1083,61 +1178,73 @@ export default function ExportStudio({
                       report(totalFrames, totalFrames, 'Complete');
                       return new Blob([s], { type: 'image/svg+xml' });
                     }
-                    if (isStill && snapshot) {
-                      const c = document.createElement('canvas');
-                      c.width = width;
-                      c.height = height;
-                      const ctx = c.getContext('2d')!;
-                      if (effectiveBg || format === 'jpeg') {
-                        ctx.fillStyle = effectiveBg ?? matteColor;
-                        ctx.fillRect(0, 0, width, height);
-                      }
-                      if (isLive && snapshot.capturedFrameDataUrl) {
-                        const img = new Image();
-                        await new Promise<void>((res, rej) => { img.onload = () => res(); img.onerror = () => rej(Error('Capture load failed')); img.src = snapshot.capturedFrameDataUrl!; });
-                        ctx.drawImage(img, 0, 0, width, height);
-                      } else if (outputSvg) {
-                        const url = URL.createObjectURL(new Blob([outputSvg], { type: 'image/svg+xml' }));
-                        try {
-                          const img = new Image();
-                          await new Promise<void>((res, rej) => { img.onload = () => res(); img.onerror = () => rej(Error('SVG load failed')); img.src = url; });
-                          ctx.drawImage(img, 0, 0, width, height);
-                        } finally {
-                          URL.revokeObjectURL(url);
-                        }
-                      }
-                      let b = await new Promise<Blob | null>((res) => c.toBlob(res, `image/${format}`, quality));
-                      if (!b) throw Error('Encoding failed.');
-                      if (format === 'png') b = await applyDpiToPngBlob(b, dpi);
-                      report(1, 1, 'Complete');
-                      return b;
+                    if (useCompositor && compositorInput && format !== 'svg-sequence') {
+                      return runUnifiedSceneExport({
+                        scene: compositorInput,
+                        format: format as Parameters<typeof runUnifiedSceneExport>[0]['format'],
+                        width,
+                        height,
+                        dpi,
+                        quality,
+                        fps: videoFps,
+                        duration: videoDuration,
+                        rangeStart,
+                        rangeEnd,
+                        loopMode: rangeMode === 'repeat' ? 'periodic' : rangeMode === 'pingpong' ? 'pingpong' : rangeMode === 'stretch' ? 'stretch' : 'freeze',
+                        bitrateMbps: bitrate,
+                        transparent: canAlpha && bgMode === 'transparent',
+                        matteColor: effectiveBg ?? matteColor,
+                        codec,
+                        raster: snapshot?.raster,
+                        interactionLog: snapshot?.interactionLog,
+                        signal,
+                        progress: report,
+                      });
                     }
-                    if (isGif && snapshot) {
-                      const c = document.createElement('canvas');
-                      c.width = width; c.height = height;
-                      const ctx = c.getContext('2d')!;
-                      const framesData: Uint8ClampedArray[] = [];
-                      for (let i = 0; i < totalFrames; i++) {
-                        if (signal.aborted) throw new DOMException('Cancelled', 'AbortError');
-                        const compTime = compositionTime(i, videoFps, rangeStart, rangeEnd, totalFrames, rangeMode);
-                        const p = applyTracks(snapshot.params, snapshot.tracks, compTime);
-                        if (draw) {
-                          const svg = framed(draw(p, compTime * p.speed, snapshot.raster), width, height, fit, effectiveBg ?? matteColor);
-                          const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
-                          try {
-                            const img = new Image();
-                            await new Promise<void>((res, rej) => { img.onload = () => res(); img.onerror = () => rej(Error('Frame failed')); img.src = url; });
-                            ctx.fillStyle = effectiveBg ?? matteColor;
-                            ctx.fillRect(0, 0, width, height);
-                            ctx.drawImage(img, 0, 0, width, height);
-                          } finally {
-                            URL.revokeObjectURL(url);
-                          }
-                        }
-                        framesData.push(ctx.getImageData(0, 0, width, height).data);
-                        report(i + 1, totalFrames, 'Encoding GIF');
-                      }
-                      return encodeAnimatedGif(width, height, framesData, videoFps);
+                    if (isStill && snapshot && compositorInput) {
+                      return runUnifiedSceneExport({
+                        scene: compositorInput,
+                        format: format as 'png' | 'jpeg' | 'webp',
+                        width,
+                        height,
+                        dpi,
+                        quality,
+                        fps: videoFps,
+                        duration: videoDuration,
+                        rangeStart: frame / fps,
+                        rangeEnd: rangeEnd,
+                        loopMode: 'freeze',
+                        bitrateMbps: bitrate,
+                        transparent: canAlpha && bgMode === 'transparent',
+                        matteColor: effectiveBg ?? matteColor,
+                        raster: snapshot.raster,
+                        interactionLog: snapshot.interactionLog,
+                        signal,
+                        progress: report,
+                      });
+                    }
+                    if ((isGif || isVideo || isSequence) && compositorInput && format !== 'svg-sequence') {
+                      return runUnifiedSceneExport({
+                        scene: compositorInput,
+                        format: format as Parameters<typeof runUnifiedSceneExport>[0]['format'],
+                        width,
+                        height,
+                        dpi,
+                        quality,
+                        fps: videoFps,
+                        duration: videoDuration,
+                        rangeStart,
+                        rangeEnd,
+                        loopMode: rangeMode === 'repeat' ? 'periodic' : rangeMode === 'pingpong' ? 'pingpong' : rangeMode === 'stretch' ? 'stretch' : 'freeze',
+                        bitrateMbps: bitrate,
+                        transparent: canAlpha && bgMode === 'transparent',
+                        matteColor: effectiveBg ?? matteColor,
+                        codec,
+                        raster: snapshot?.raster,
+                        interactionLog: snapshot?.interactionLog,
+                        signal,
+                        progress: report,
+                      });
                     }
                     throw Error('Use the main Download button for this format.');
                   },

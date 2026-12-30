@@ -88,15 +88,61 @@ export async function exportProjectBundle(project: Project): Promise<{ blob: Blo
   };
 }
 
+const MAX_BUNDLE_BYTES = 160 * 1024 * 1024;
+const MAX_EXPANDED_BYTES = 200 * 1024 * 1024;
+const MAX_ENTRIES = 64;
+
+function isSafeArchivePath(path: string): boolean {
+  if (!path || path.length > 180) return false;
+  if (path.startsWith('/') || path.includes('\\') || path.includes('..')) return false;
+  return path === 'project.json' || path === 'manifest.json' || /^assets\/[a-z0-9._-]+$/i.test(path);
+}
+
 export async function importProjectBundle(blob: Blob): Promise<BundleImportResult> {
-  const bytes = new Uint8Array(await blob.arrayBuffer());
-  if (bytes.length > 160 * 1024 * 1024) {
+  if (blob.size > MAX_BUNDLE_BYTES) {
     throw new Error('Bundle exceeds 160 MB safety limit.');
   }
-  const files = unzipSync(bytes);
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let headerTotal = 0;
+  let headerCount = 0;
+  let rejectedUnsafe = false;
+  const files = unzipSync(bytes, {
+    filter(file) {
+      if (!isSafeArchivePath(file.name)) {
+        rejectedUnsafe = true;
+        return false;
+      }
+      headerCount++;
+      if (headerCount > MAX_ENTRIES) {
+        throw new Error(`Bundle entry count must be between 1 and ${MAX_ENTRIES}.`);
+      }
+      headerTotal += file.originalSize || 0;
+      if (headerTotal > MAX_EXPANDED_BYTES) {
+        throw new Error('Expanded bundle exceeds 200 MB safety limit.');
+      }
+      return true;
+    },
+  });
+  if (rejectedUnsafe) {
+    throw new Error('Bundle contains disallowed archive paths.');
+  }
+  const entryNames = Object.keys(files);
+  if (entryNames.length === 0 || entryNames.length > MAX_ENTRIES) {
+    throw new Error(`Bundle entry count must be between 1 and ${MAX_ENTRIES}.`);
+  }
+  let expandedTotal = 0;
+  for (const name of entryNames) {
+    expandedTotal += files[name].byteLength;
+    if (expandedTotal > MAX_EXPANDED_BYTES) {
+      throw new Error('Expanded bundle exceeds 200 MB safety limit.');
+    }
+  }
   const projectRaw = files['project.json'];
   if (!projectRaw) {
     throw new Error('Bundle is missing project.json.');
+  }
+  if (projectRaw.byteLength > 8 * 1024 * 1024) {
+    throw new Error('project.json exceeds 8 MB limit.');
   }
   const dec = new TextDecoder();
   const parsed = JSON.parse(dec.decode(projectRaw));
@@ -124,18 +170,31 @@ export async function importProjectBundle(blob: Blob): Promise<BundleImportResul
         }>;
       };
       for (const entry of manifest.assets ?? []) {
+        if (!/^[a-z0-9_-]{1,80}$/i.test(entry.id) || !isSafeArchivePath(entry.path)) {
+          missingAssets.push(entry.name || entry.id || 'invalid-asset');
+          continue;
+        }
         const data = files[entry.path];
         if (!data) {
           missingAssets.push(entry.name || entry.id);
           continue;
         }
+        const resolvedKind = entry.kind ?? kindFromMime(entry.mime, entry.name);
+        let safeBlob: Blob;
+        if (resolvedKind === 'svg') {
+          const { sanitizeSvg } = await import('./svgSanitizer');
+          const cleaned = sanitizeSvg(dec.decode(data));
+          safeBlob = new Blob([cleaned.svg], { type: 'image/svg+xml' });
+        } else {
+          safeBlob = new Blob([data as BlobPart], { type: entry.mime });
+        }
         const asset: StoredAsset = {
           id: entry.id,
           name: entry.name,
-          kind: entry.kind ?? kindFromMime(entry.mime, entry.name),
-          mime: entry.mime,
-          blob: new Blob([data as BlobPart], { type: entry.mime }),
-          size: data.byteLength,
+          kind: resolvedKind,
+          mime: resolvedKind === 'svg' ? 'image/svg+xml' : entry.mime,
+          blob: safeBlob,
+          size: safeBlob.size,
           fontFamily: entry.fontFamily,
           width: entry.width,
           height: entry.height,

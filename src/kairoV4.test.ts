@@ -167,3 +167,96 @@ describe('Effect Registry, Presets & Compositor', () => {
     expect(migrated!.scenes[0].layers[0].params.text).toBe('LEGACY');
   });
 });
+
+describe('K01–K09 Regression Checks', () => {
+  it('K01/K05: distinguishes pure single-engine SVG scenes from multi-layer compositor scenes', async () => {
+    const { isScenePureVector } = await import('./engine/compositor');
+    const baseLayer = {
+      id: 'l1', name: 'Form', engineId: 'FORM' as const, enabled: true, opacity: 1,
+      blendMode: 'source-over' as const,
+      transform: { x: 0, y: 0, scale: 1, rotation: 0 },
+      params: { ...instantiatePresetScene(KAIRO_PRESETS[0]).layers[0].params, tool: 'FORM' as const },
+      seed: 1, keyframes: [], interactionLog: [], assetRefs: [],
+    };
+    expect(isScenePureVector({ width: 1080, height: 1080, background: '#111111', layers: [baseLayer] })).toBe(true);
+    expect(
+      isScenePureVector({
+        width: 1080, height: 1080, background: '#111111',
+        layers: [baseLayer, { ...baseLayer, id: 'l2', kind: 'adjustment', adjustmentVariant: 'grain' }],
+      })
+    ).toBe(false);
+    expect(
+      isScenePureVector({
+        width: 1080, height: 1080, background: '#111111',
+        layers: [baseLayer, { ...baseLayer, id: 'l3', engineId: 'WAVE' as const }],
+      })
+    ).toBe(true);
+    expect(
+      isScenePureVector({
+        width: 1080, height: 1080, background: '#111111',
+        layers: [baseLayer, { ...baseLayer, id: 'l4', engineId: 'LIQUID' as const }],
+      })
+    ).toBe(false);
+    expect(
+      isScenePureVector({
+        width: 1080, height: 1080, background: '#111111',
+        layers: [{ ...baseLayer, maskMode: 'alpha' as const }],
+      })
+    ).toBe(false);
+  });
+
+  it('K04: isolates export snapshots strictly by projectId and sceneId', async () => {
+    const { clearExportSnapshots, getProjectExportSnapshot, setExportSnapshot } = await import('./exportSnapshot');
+    clearExportSnapshots();
+    const baseParams = instantiatePresetScene(KAIRO_PRESETS[0]).layers[0].params;
+    setExportSnapshot({
+      params: baseParams, tracks: [], frame: 0, fps: 30, duration: 10, workStart: 0, workEnd: 10,
+      projectId: 'p-globe', sceneId: 's-1', sceneName: 'Globe', sceneUpdatedAt: 100,
+    });
+    setExportSnapshot({
+      params: { ...baseParams, text: 'CADENCE' }, tracks: [], frame: 0, fps: 30, duration: 10, workStart: 0, workEnd: 10,
+      projectId: 'p-cadence', sceneId: 's-2', sceneName: 'Cadence', sceneUpdatedAt: 200,
+    });
+    expect(getProjectExportSnapshot('p-globe', 's-1')?.sceneName).toBe('Globe');
+    expect(getProjectExportSnapshot('p-cadence', 's-2')?.sceneName).toBe('Cadence');
+    expect(getProjectExportSnapshot('p-globe', 's-2')).toBeUndefined();
+    expect(getProjectExportSnapshot('missing-id')).toBeUndefined();
+    clearExportSnapshots();
+    expect(getProjectExportSnapshot('p-globe')).toBeUndefined();
+  });
+
+  it('K08: preserves Arabic, Indic, CJK, accented Latin, multiline, and emoji graphemes', () => {
+    expect(splitGraphemes('مرحبا').length).toBeGreaterThanOrEqual(4);
+    expect(splitGraphemes('नमस्ते').join('')).toBe('नमस्ते');
+    expect(splitGraphemes('你好世界')).toEqual(['你', '好', '世', '界']);
+    expect(splitGraphemes('Café\n🔥').join('')).toBe('Café\n🔥');
+    expect(splitGraphemes('Café').length).toBe(4);
+  });
+
+  it('K09: rejects unsafe paths, missing project.json, and oversize entry counts in project bundles', async () => {
+    const { zipSync } = await import('fflate');
+    const { importProjectBundle } = await import('./assets/projectBundle');
+    const enc = new TextEncoder();
+
+    // Path traversal entry
+    const badPathZip = zipSync({
+      '../evil.json': enc.encode('{}'),
+      'project.json': enc.encode('{}'),
+    });
+    await expect(importProjectBundle(new Blob([badPathZip as BlobPart], { type: 'application/zip' }))).rejects.toThrow(/disallowed/i);
+
+    // Missing project.json
+    const missingProjZip = zipSync({
+      'manifest.json': enc.encode('{}'),
+    });
+    await expect(importProjectBundle(new Blob([missingProjZip as BlobPart], { type: 'application/zip' }))).rejects.toThrow(/project\.json/i);
+
+    // Too many entries (>64)
+    const manyEntries: Record<string, Uint8Array> = { 'project.json': enc.encode('{}') };
+    for (let i = 0; i < 65; i++) {
+      manyEntries[`assets/a${i}.png`] = new Uint8Array([1]);
+    }
+    const oversizeZip = zipSync(manyEntries);
+    await expect(importProjectBundle(new Blob([oversizeZip as BlobPart], { type: 'application/zip' }))).rejects.toThrow(/entry count/i);
+  });
+});

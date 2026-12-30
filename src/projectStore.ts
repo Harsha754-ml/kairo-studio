@@ -11,12 +11,14 @@ import {
   type BlendMode,
   type InteractionEvent,
   type Layer,
+  type LayerKind,
   type LayerTransform,
   type Project,
   type Scene,
   type SceneDimensions,
   type SceneExportSettings,
   type SceneTimeline,
+  type SerializedModifier,
   type SerializedTrack,
 } from './projectModel';
 import type { Params } from './model';
@@ -210,14 +212,42 @@ type ProjectState = {
 
   // Layers
   selectLayer: (layerId: string) => void;
-  addLayer: (engineId: ToolId) => void;
+  addLayer: (engineId: ToolId, kind?: LayerKind, extra?: Partial<Layer>) => void;
+  pasteLayer: (layer: Layer) => void;
   duplicateLayer: (layerId: string) => void;
   deleteLayer: (layerId: string) => void;
   moveLayer: (layerId: string, dir: -1 | 1) => void;
-  updateLayer: (layerId: string, patch: Partial<Pick<Layer, 'name' | 'enabled' | 'opacity' | 'blendMode' | 'engineId'>>) => void;
+  updateLayer: (
+    layerId: string,
+    patch: Partial<
+      Pick<
+        Layer,
+        | 'name'
+        | 'kind'
+        | 'enabled'
+        | 'locked'
+        | 'opacity'
+        | 'blendMode'
+        | 'engineId'
+        | 'maskMode'
+        | 'maskLayerId'
+        | 'adjustmentVariant'
+        | 'adjustmentAmount'
+        | 'backgroundVariant'
+        | 'objectVariant'
+        | 'shapeKind'
+        | 'mediaAssetId'
+        | 'mediaTint'
+        | 'mediaPreserveColor'
+        | 'mediaFit'
+        | 'typeConfig'
+      >
+    >
+  ) => void;
   updateLayerTransform: (layerId: string, patch: Partial<LayerTransform>) => void;
   updateActiveParams: (patch: Partial<Params>, history?: boolean) => void;
   setActiveTracks: (tracks: SerializedTrack[]) => void;
+  setActiveModifiers: (modifiers: SerializedModifier[]) => void;
   appendInteraction: (event: InteractionEvent) => void;
   clearInteractions: () => void;
 };
@@ -413,10 +443,26 @@ export const useProjectStore = create<ProjectState>((set) => ({
       ),
     })),
 
-  addLayer: (engineId) =>
+  addLayer: (engineId, kind = 'engine', extra) =>
     set((s) => {
       const layer = createLayer(engineId);
+      layer.kind = kind;
       layer.params.transparent = true;
+      if (kind === 'adjustment') {
+        layer.name = extra?.name ?? 'Adjustment';
+        layer.adjustmentVariant = extra?.adjustmentVariant ?? 'grain';
+        layer.adjustmentAmount = extra?.adjustmentAmount ?? 0.45;
+      } else if (kind === 'type') {
+        layer.name = extra?.name ?? 'Motion Type';
+        layer.typeConfig = extra?.typeConfig ?? { text: 'KAIRO', layoutMode: 'stack', glyphMotion: 'wave', size: 132 };
+      } else if (kind === 'background') {
+        layer.name = extra?.name ?? 'Background';
+        layer.backgroundVariant = extra?.backgroundVariant ?? 'linear';
+      } else if (kind === 'shape') {
+        layer.name = extra?.name ?? 'Object';
+        layer.objectVariant = extra?.objectVariant ?? 'planet';
+      }
+      if (extra) Object.assign(layer, extra, { id: layer.id });
       return {
         past: [...s.past.slice(-49), s.project],
         future: [],
@@ -424,6 +470,20 @@ export const useProjectStore = create<ProjectState>((set) => ({
           ...scene,
           layers: [...scene.layers, layer],
           activeLayerId: layer.id,
+        })),
+      };
+    }),
+
+  pasteLayer: (src) =>
+    set((s) => {
+      const copy: Layer = { ...structuredClone(src), id: makeId('lay'), name: `${src.name} copy`.slice(0, 64) };
+      return {
+        past: [...s.past.slice(-49), s.project],
+        future: [],
+        project: mutateActiveScene(s.project, (scene) => ({
+          ...scene,
+          layers: [...scene.layers, copy],
+          activeLayerId: copy.id,
         })),
       };
     }),
@@ -460,6 +520,8 @@ export const useProjectStore = create<ProjectState>((set) => ({
 
   moveLayer: (layerId, dir) =>
     set((s) => ({
+      past: [...s.past.slice(-49), s.project],
+      future: [],
       project: mutateActiveScene(s.project, (scene) => {
         const idx = scene.layers.findIndex((l) => l.id === layerId);
         const target = idx + dir;
@@ -472,6 +534,8 @@ export const useProjectStore = create<ProjectState>((set) => ({
 
   updateLayer: (layerId, patch) =>
     set((s) => ({
+      past: [...s.past.slice(-49), s.project],
+      future: [],
       project: mutateActiveScene(s.project, (scene) => ({
         ...scene,
         layers: scene.layers.map((l) => {
@@ -529,7 +593,16 @@ export const useProjectStore = create<ProjectState>((set) => ({
 
   setActiveTracks: (tracks) =>
     set((s) => ({
+      past: [...s.past.slice(-49), s.project],
+      future: [],
       project: mutateActiveLayer(s.project, (layer) => ({ ...layer, keyframes: tracks })),
+    })),
+
+  setActiveModifiers: (modifiers) =>
+    set((s) => ({
+      past: [...s.past.slice(-49), s.project],
+      future: [],
+      project: mutateActiveLayer(s.project, (layer) => ({ ...layer, modifiers })),
     })),
 
   appendInteraction: (event) =>

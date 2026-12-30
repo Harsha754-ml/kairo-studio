@@ -80,9 +80,13 @@
   justify-content: center;
   padding: 12px;
   overflow: hidden;
+  container-type: size;
 }
 
 .export-art {
+  width: min(100cqw, calc(100cqh * var(--export-ar, 1)));
+  height: auto;
+  aspect-ratio: var(--export-ar, 1);
   max-width: 100%;
   max-height: 100%;
   position: relative;
@@ -295,7 +299,8 @@
     grid-template-columns: 1fr;
   }
   .export-preview {
-    min-height: 280px;
+    height: clamp(260px, 50dvh, 420px);
+    flex: none;
   }
   .export-settings {
     border-left: 0;

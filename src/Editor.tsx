@@ -35,10 +35,18 @@ import {
   type UserPreset,
 } from './store';
 import { CanvasStage, type CanvasStageHandle } from './components/CanvasStage';
+import { CompositorStage, type CompositorStageHandle } from './components/CompositorStage';
+import { Timeline } from './components/Timeline';
+import { CommandSearch } from './components/CommandSearch';
 import { Inspector } from './components/Inspector';
 import { ResizeHandle } from './components/ResizeHandle';
 import { SceneDialog } from './components/SceneDialog';
 import { hasLiveEngine } from './engine/liveRegistry';
+import { isScenePureVector, type CompositorLayer, type CompositorSceneInput } from './engine/compositor';
+import { EFFECT_REGISTRY } from './effects/registry';
+import { BUILTIN_FONTS } from './typography/fontRegistry';
+import { instantiatePresetScene, type KairoPreset } from './presets/kairoPresets';
+import type { MotionTrack, ProceduralModifier } from './motion/evaluator';
 import type { QualityLevel, RenderDiagnostics } from './engine/types';
 import {
   IconActivity,
@@ -118,17 +126,21 @@ export default function Editor({
     updateSceneTimeline,
     selectLayer,
     addLayer,
+    pasteLayer,
     duplicateLayer,
     deleteLayer,
     moveLayer,
     updateLayer,
+    updateLayerTransform,
     updateActiveParams,
     setActiveTracks,
+    setActiveModifiers,
     appendInteraction,
     clearInteractions,
   } = useProjectStore();
 
   const stageRef = useRef<CanvasStageHandle | null>(null);
+  const compStageRef = useRef<CompositorStageHandle | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const importInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -140,6 +152,10 @@ export default function Editor({
   const [showTimeline, setShowTimeline] = useState(initialPrefs.timelineOpen);
   const [safeGuides, setSafeGuides] = useState(initialPrefs.safeGuides);
   const [leftTab, setLeftTab] = useState<'scenes' | 'layers' | 'presets'>('presets');
+  const [autoKey, setAutoKey] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [showHandles, setShowHandles] = useState(false);
+  const [copiedLayer, setCopiedLayer] = useState<CompositorLayer | null>(null);
 
   const [ready, setReady] = useState(false);
   const [saveStatus, setSaveStatus] = useState<'loading' | 'saving' | 'saved' | 'error'>('loading');
@@ -151,7 +167,6 @@ export default function Editor({
   const [fullscreen, setFullscreen] = useState(false);
   const [showDiag, setShowDiag] = useState(false);
   const [showShortcuts, setShowShortcuts] = useState(false);
-  const [showWorkArea, setShowWorkArea] = useState(false);
   const [dialogMode, setDialogMode] = useState<null | 'new-scene' | 'resize-scene'>(null);
 
   const [quality, setQuality] = useState<QualityLevel>('auto');
@@ -180,7 +195,7 @@ export default function Editor({
   const layer = getActiveLayer(scene);
   const p = layer.params;
   const info = getToolInfo(p.tool);
-  const isStatic = !info.caps.animated;
+  const isStatic = !info.caps.animated && (layer.kind ?? 'engine') === 'engine' && scene.layers.length === 1;
   const liveCapable = hasLiveEngine(p.tool);
   const timeline = scene.timeline;
   const tracks: Tracks = layer.keyframes.map((t) => ({
@@ -190,6 +205,45 @@ export default function Editor({
       .filter((k) => typeof k.value === 'number')
       .map((k) => ({ time: k.time, value: Number(k.value) })),
   }));
+  const motionTracks: MotionTrack[] = layer.keyframes.map((t) => ({
+    key: t.key,
+    kind: t.kind,
+    ease: t.ease,
+    bezier: t.bezier,
+    muted: t.muted,
+    keys: t.keys,
+  }));
+  const layerModifiers: ProceduralModifier[] = (layer.modifiers ?? []) as ProceduralModifier[];
+
+  // Use real SceneCompositor whenever scene has >1 layers, non-engine kinds (type/adjustment/bg/shape/media), masks, or transforms!
+  const useCompositor = useMemo(
+    () =>
+      scene.layers.length > 1 ||
+      scene.layers.some(
+        (l) =>
+          (l.kind && l.kind !== 'engine') ||
+          (l.maskMode && l.maskMode !== 'none') ||
+          l.transform.x !== 0 ||
+          l.transform.y !== 0 ||
+          l.transform.scale !== 1 ||
+          (l.transform.scaleX !== undefined && l.transform.scaleX !== 1) ||
+          (l.transform.scaleY !== undefined && l.transform.scaleY !== 1) ||
+          l.transform.rotation !== 0 ||
+          (l.modifiers && l.modifiers.length > 0)
+      ),
+    [scene.layers]
+  );
+
+  const compositorInput = useMemo<CompositorSceneInput>(
+    () => ({
+      width: scene.dimensions.width,
+      height: scene.dimensions.height,
+      background: scene.background,
+      transparent: p.transparent,
+      layers: scene.layers as unknown as CompositorLayer[],
+    }),
+    [scene.dimensions.width, scene.dimensions.height, scene.background, scene.layers, p.transparent]
+  );
 
   // Persist workspace preferences
   useEffect(() => {
@@ -447,7 +501,11 @@ export default function Editor({
   const openExport = async () => {
     setPlaying(false);
     await persistProject(project).catch(() => {});
-    const capturedFrameDataUrl = liveCapable ? stageRef.current?.captureDataUrl() ?? undefined : undefined;
+    const capturedFrameDataUrl = useCompositor
+      ? compStageRef.current?.captureDataUrl() ?? undefined
+      : liveCapable
+      ? stageRef.current?.captureDataUrl() ?? undefined
+      : undefined;
     setExportSnapshot({
       params: structuredClone(p),
       tracks: structuredClone(tracks),
@@ -461,6 +519,8 @@ export default function Editor({
       projectName: project.name,
       sceneId: scene.id,
       sceneName: scene.name,
+      sceneUpdatedAt: project.updatedAt,
+      scene: structuredClone(scene),
       width: scene.dimensions.width,
       height: scene.dimensions.height,
       background: scene.background,
@@ -469,6 +529,86 @@ export default function Editor({
       capturedFrameDataUrl,
     });
     navigate(projectId ? `${projectRoute(project.id)}/export` : `${routeFor(p.tool)}/export`);
+  };
+
+  const applyParamUpdate = (patch: Partial<Params>, recordHistory = true) => {
+    if (autoKey && !playing) {
+      const tNow = Math.round((frame / timeline.fps) * 1000) / 1000;
+      const nextTracks = [...layer.keyframes];
+      for (const [k, v] of Object.entries(patch)) {
+        if (typeof v !== 'number' && typeof v !== 'string') continue;
+        if (typeof v === 'string' && !v.startsWith('#')) continue;
+        const idx = nextTracks.findIndex((tr) => tr.key === k);
+        const entry = { time: tNow, value: v };
+        if (idx >= 0) {
+          const keys = [...nextTracks[idx].keys.filter((x) => Math.abs(x.time - tNow) > 1e-4), entry].sort((a, b) => a.time - b.time);
+          nextTracks[idx] = { ...nextTracks[idx], keys };
+        } else {
+          nextTracks.push({
+            key: k,
+            kind: typeof v === 'string' ? 'color' : 'number',
+            ease: 'linear',
+            keys: [entry],
+          });
+        }
+      }
+      setActiveTracks(nextTracks);
+    }
+    updateActiveParams(patch, recordHistory);
+  };
+
+  const handleApplyEffect = (effectId: string) => {
+    const fx = EFFECT_REGISTRY.find((e) => e.id === effectId);
+    if (!fx) return;
+    if (fx.family === 'canvas-effect') {
+      addLayer('CHROMA', 'adjustment', {
+        name: fx.name,
+        adjustmentVariant: fx.variant,
+        adjustmentAmount: 0.5,
+      });
+      setLeftTab('layers');
+      setNotice(`Added adjustment layer “${fx.name}”`);
+    } else if (fx.family === 'background') {
+      addLayer('FORM', 'background', { name: fx.name, backgroundVariant: fx.variant });
+      setLeftTab('layers');
+      setNotice(`Added background “${fx.name}”`);
+    } else if (fx.family === 'scene-object') {
+      addLayer('FORM', 'shape', { name: fx.name, objectVariant: fx.variant });
+      setLeftTab('layers');
+      setNotice(`Added object “${fx.name}”`);
+    } else {
+      const nextCfg = { ...(layer.typeConfig ?? {}) };
+      if (fx.family === 'per-glyph') nextCfg.glyphMotion = fx.variant;
+      if (fx.family === 'kinetic-layout') nextCfg.layoutMode = fx.variant;
+      if (fx.family === 'glyph-particle') nextCfg.particleMode = fx.variant;
+      if (fx.family === 'type-material') nextCfg.materialMode = fx.variant;
+      updateLayer(layer.id, { kind: 'type', typeConfig: nextCfg });
+      setNotice(`Applied “${fx.name}” to ${layer.name}`);
+    }
+  };
+
+  const handleApplyFont = (fontId: string) => {
+    const f = BUILTIN_FONTS.find((x) => x.id === fontId);
+    if (!f) return;
+    updateLayer(layer.id, {
+      kind: 'type',
+      typeConfig: { ...(layer.typeConfig ?? {}), fontId: f.id, fontFamily: f.family },
+    });
+    setNotice(`Font set to ${f.label}`);
+  };
+
+  const handleApplyKairoPreset = (pr: KairoPreset) => {
+    const sc = instantiatePresetScene(pr);
+    const updated = {
+      ...project,
+      name: pr.name,
+      updatedAt: Date.now(),
+      scenes: [...project.scenes.filter((s) => s.id !== scene.id), sc],
+      activeSceneId: sc.id,
+    };
+    loadProject(updated);
+    setFrame(0);
+    setNotice(`Loaded preset “${pr.name}”`);
   };
 
   const saveCurrentAsPreset = () => {
@@ -492,12 +632,25 @@ export default function Editor({
   // Keyboard shortcuts (ignored when editing inputs)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSearchOpen((v) => !v);
+        return;
+      }
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault();
         if (e.shiftKey) redo();
         else undo();
+        return;
+      }
+      if (showHandles && !layer.locked && ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
+        e.preventDefault();
+        const step = e.shiftKey ? 0.02 : 0.002;
+        const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
+        const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
+        updateLayerTransform(layer.id, { x: layer.transform.x + dx, y: layer.transform.y + dy });
         return;
       }
       if (e.key === ' ') {
@@ -527,13 +680,14 @@ export default function Editor({
         setShowShortcuts((v) => !v);
       } else if (e.key === 'Escape') {
         setShowShortcuts(false);
+        setSearchOpen(false);
         setDialogMode(null);
         setFullscreen(false);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [isStatic, timeline.duration, timeline.fps, undo, redo]);
+  }, [isStatic, timeline.duration, timeline.fps, undo, redo, showHandles, layer.id, layer.locked, layer.transform.x, layer.transform.y, updateLayerTransform]);
 
   if (!ready) {
     return (
@@ -728,11 +882,20 @@ export default function Editor({
               {leftTab === 'layers' && (
                 <div className="left-panel-scroll">
                   <div className="left-bar-row">
-                    <strong>Layers</strong>
-                    <button type="button" className="ui-btn ui-btn-sm" onClick={() => addLayer('FORM')}>
-                      <IconPlus />
-                      Add
+                    <strong>Layers ({scene.layers.length})</strong>
+                    <button type="button" className="ui-btn ui-btn-sm" onClick={() => setSearchOpen(true)} title="Add effect or layer (Ctrl+K)">
+                      Search
                     </button>
+                  </div>
+                  <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                    <button type="button" className="ui-btn ui-btn-sm" onClick={() => addLayer('FORM', 'engine')}>+ Engine</button>
+                    <button type="button" className="ui-btn ui-btn-sm" onClick={() => addLayer('TYPE', 'type')}>+ Type</button>
+                    <button type="button" className="ui-btn ui-btn-sm" onClick={() => addLayer('CHROMA', 'adjustment')}>+ Adjust</button>
+                    <button type="button" className="ui-btn ui-btn-sm" onClick={() => addLayer('FORM', 'shape')}>+ Shape</button>
+                    <button type="button" className="ui-btn ui-btn-sm" onClick={() => addLayer('FORM', 'background')}>+ BG</button>
+                    {copiedLayer && (
+                      <button type="button" className="ui-btn ui-btn-sm" onClick={() => pasteLayer(copiedLayer as never)}>Paste</button>
+                    )}
                   </div>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
                     {scene.layers.map((ly, idx) => (
@@ -746,9 +909,14 @@ export default function Editor({
                         />
                         <button type="button" className="ui-tree-row-label" onClick={() => selectLayer(ly.id)}>
                           {ly.name}
+                          <span className="mono" style={{ display: 'block', fontSize: 9, color: 'var(--ink-faint)' }}>
+                            {ly.kind ?? 'engine'} · {Math.round(ly.opacity * 100)}%{ly.locked ? ' · locked' : ''}
+                          </span>
                         </button>
                         <div className="ui-tree-row-actions">
                           <button type="button" className="ui-icon-btn" style={{ width: 20, height: 20 }} disabled={idx === 0} onClick={() => moveLayer(ly.id, -1)} aria-label="Move layer up">↑</button>
+                          <button type="button" className="ui-icon-btn" style={{ width: 20, height: 20 }} disabled={idx === scene.layers.length - 1} onClick={() => moveLayer(ly.id, 1)} aria-label="Move layer down">↓</button>
+                          <button type="button" className="ui-icon-btn" style={{ width: 20, height: 20 }} onClick={() => { setCopiedLayer(ly as unknown as CompositorLayer); setNotice(`Copied “${ly.name}”`); }} aria-label="Copy layer" title="Copy">C</button>
                           <button type="button" className="ui-icon-btn" style={{ width: 20, height: 20 }} onClick={() => duplicateLayer(ly.id)} aria-label="Duplicate layer"><IconCopy /></button>
                           {scene.layers.length > 1 && (
                             <button type="button" className="ui-icon-btn" style={{ width: 20, height: 20 }} onClick={() => deleteLayer(ly.id)} aria-label="Delete layer"><IconTrash /></button>
@@ -759,21 +927,92 @@ export default function Editor({
                   </div>
 
                   <div className="layer-props">
-                    <label className="ctrl-field">
-                      <span className="ctrl-label">Engine</span>
-                      <select
-                        className="ctrl-select"
-                        aria-label="Active layer engine"
-                        value={layer.engineId}
-                        onChange={(e) => updateLayer(layer.id, { engineId: e.target.value as ToolId, name: getToolInfo(e.target.value as ToolId).name })}
-                      >
-                        {tools.map((t) => (
-                          <option key={t.id} value={t.id}>
-                            {t.name}
-                          </option>
-                        ))}
-                      </select>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11 }}>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(layer.locked)}
+                        onChange={(e) => updateLayer(layer.id, { locked: e.target.checked })}
+                      />
+                      Lock layer transform
                     </label>
+
+                    {(layer.kind ?? 'engine') === 'engine' && (
+                      <label className="ctrl-field">
+                        <span className="ctrl-label">Engine</span>
+                        <select
+                          className="ctrl-select"
+                          aria-label="Active layer engine"
+                          value={layer.engineId}
+                          onChange={(e) => updateLayer(layer.id, { engineId: e.target.value as ToolId, name: getToolInfo(e.target.value as ToolId).name })}
+                        >
+                          {tools.map((t) => (
+                            <option key={t.id} value={t.id}>
+                              {t.name}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+
+                    {layer.kind === 'adjustment' && (
+                      <>
+                        <label className="ctrl-field">
+                          <span className="ctrl-label">Adjustment effect (below only)</span>
+                          <select
+                            className="ctrl-select"
+                            value={layer.adjustmentVariant ?? 'grain'}
+                            onChange={(e) => updateLayer(layer.id, { adjustmentVariant: e.target.value })}
+                          >
+                            {EFFECT_REGISTRY.filter((e) => e.family === 'canvas-effect').map((fx) => (
+                              <option key={fx.id} value={fx.variant}>{fx.name}</option>
+                            ))}
+                          </select>
+                        </label>
+                        <label className="ctrl-field">
+                          <span className="ctrl-label">Amount <span className="mono">{Math.round((layer.adjustmentAmount ?? 0.5) * 100)}%</span></span>
+                          <input
+                            className="ctrl-range"
+                            type="range"
+                            min={0}
+                            max={1}
+                            step={0.01}
+                            value={layer.adjustmentAmount ?? 0.5}
+                            onChange={(e) => updateLayer(layer.id, { adjustmentAmount: Number(e.target.value) })}
+                          />
+                        </label>
+                      </>
+                    )}
+
+                    {layer.kind === 'background' && (
+                      <label className="ctrl-field">
+                        <span className="ctrl-label">Background style</span>
+                        <select
+                          className="ctrl-select"
+                          value={layer.backgroundVariant ?? 'linear'}
+                          onChange={(e) => updateLayer(layer.id, { backgroundVariant: e.target.value })}
+                        >
+                          {EFFECT_REGISTRY.filter((e) => e.family === 'background').map((fx) => (
+                            <option key={fx.id} value={fx.variant}>{fx.name}</option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+
+                    {layer.kind === 'shape' && (
+                      <label className="ctrl-field">
+                        <span className="ctrl-label">Scene object</span>
+                        <select
+                          className="ctrl-select"
+                          value={layer.objectVariant ?? 'planet'}
+                          onChange={(e) => updateLayer(layer.id, { objectVariant: e.target.value })}
+                        >
+                          {EFFECT_REGISTRY.filter((e) => e.family === 'scene-object').map((fx) => (
+                            <option key={fx.id} value={fx.variant}>{fx.name}</option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+
                     <label className="ctrl-field">
                       <span className="ctrl-label">Blend mode</span>
                       <select
@@ -800,6 +1039,46 @@ export default function Editor({
                         onChange={(e) => updateLayer(layer.id, { opacity: Number(e.target.value) })}
                       />
                     </label>
+
+                    {scene.layers.length > 1 && (
+                      <label className="ctrl-field">
+                        <span className="ctrl-label">Mask</span>
+                        <select
+                          className="ctrl-select"
+                          value={layer.maskMode ?? 'none'}
+                          onChange={(e) =>
+                            updateLayer(layer.id, {
+                              maskMode: e.target.value as 'none' | 'alpha' | 'luminance' | 'alpha-inv',
+                              maskLayerId: layer.maskLayerId ?? scene.layers.find((x) => x.id !== layer.id)?.id,
+                            })
+                          }
+                        >
+                          <option value="none">None</option>
+                          <option value="alpha">Alpha mask</option>
+                          <option value="luminance">Luminance mask</option>
+                          <option value="alpha-inv">Inverted alpha</option>
+                        </select>
+                      </label>
+                    )}
+
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                      <label className="ctrl-field">
+                        <span className="ctrl-label">X <span className="mono">{(layer.transform.x * 100).toFixed(0)}%</span></span>
+                        <input className="ctrl-range" type="range" min={-1} max={1} step={0.01} value={layer.transform.x} onChange={(e) => updateLayerTransform(layer.id, { x: Number(e.target.value) })} />
+                      </label>
+                      <label className="ctrl-field">
+                        <span className="ctrl-label">Y <span className="mono">{(layer.transform.y * 100).toFixed(0)}%</span></span>
+                        <input className="ctrl-range" type="range" min={-1} max={1} step={0.01} value={layer.transform.y} onChange={(e) => updateLayerTransform(layer.id, { y: Number(e.target.value) })} />
+                      </label>
+                      <label className="ctrl-field">
+                        <span className="ctrl-label">Scale X <span className="mono">{(layer.transform.scaleX ?? layer.transform.scale).toFixed(2)}</span></span>
+                        <input className="ctrl-range" type="range" min={0.2} max={3} step={0.05} value={layer.transform.scaleX ?? layer.transform.scale} onChange={(e) => updateLayerTransform(layer.id, { scaleX: Number(e.target.value) })} />
+                      </label>
+                      <label className="ctrl-field">
+                        <span className="ctrl-label">Rotate <span className="mono">{Math.round(layer.transform.rotation)}°</span></span>
+                        <input className="ctrl-range" type="range" min={-180} max={180} step={1} value={layer.transform.rotation} onChange={(e) => updateLayerTransform(layer.id, { rotation: Number(e.target.value) })} />
+                      </label>
+                    </div>
                   </div>
                 </div>
               )}
@@ -1051,10 +1330,33 @@ export default function Editor({
                 width: frameBox.width,
                 height: frameBox.height,
                 transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
-                opacity: layer.enabled ? layer.opacity : 0,
+                opacity: useCompositor ? 1 : layer.enabled ? layer.opacity : 0,
               }}
             >
-              {liveCapable ? (
+              {useCompositor ? (
+                <CompositorStage
+                  ref={compStageRef}
+                  scene={compositorInput}
+                  activeLayerId={layer.id}
+                  activeLayerLocked={Boolean(layer.locked)}
+                  time={frame / timeline.fps}
+                  frame={frame}
+                  playing={playing}
+                  raster={raster}
+                  quality={quality}
+                  safeGuides={safeGuides}
+                  modifierSpeedScale={timeline.modifierSpeed ?? 1}
+                  showHandles={showHandles}
+                  onInteraction={info.caps.stateReplay ? appendInteraction : undefined}
+                  onMoveLayer={(dx, dy) =>
+                    updateLayerTransform(layer.id, {
+                      x: Math.max(-2, Math.min(2, layer.transform.x + dx)),
+                      y: Math.max(-2, Math.min(2, layer.transform.y + dy)),
+                    })
+                  }
+                  onCommitTransform={commitGesture}
+                />
+              ) : liveCapable ? (
                 <CanvasStage
                   ref={stageRef}
                   params={effectiveParams}
@@ -1085,148 +1387,29 @@ export default function Editor({
             </div>
           </div>
 
-          {/* Collapsible Timeline */}
-          <div className="studio-transport">
-            <div className="transport-main">
-              <div className="transport-btns">
-                <button
-                  type="button"
-                  className="transport-play"
-                  disabled={isStatic}
-                  aria-label={playing ? 'Pause' : 'Play'}
-                  onClick={() => setPlaying((v) => !v)}
-                >
-                  {playing ? <IconPause /> : <IconPlay />}
-                </button>
-                <button type="button" className="ui-icon-btn" disabled={isStatic} aria-label="Go to start" onClick={() => { setPlaying(false); setFrame(0); stageRef.current?.resetSimulation(); }}>
-                  <IconToStart />
-                </button>
-                <button type="button" className="ui-icon-btn" disabled={isStatic} aria-label="Previous frame" onClick={() => { setPlaying(false); setFrame((f) => Math.max(0, f - 1)); }}>
-                  <IconStepBack />
-                </button>
-                <button type="button" className="ui-icon-btn" disabled={isStatic} aria-label="Next frame" onClick={() => { setPlaying(false); setFrame((f) => Math.min(maxFrame, f + 1)); }}>
-                  <IconStepForward />
-                </button>
-                <button type="button" className="ui-icon-btn" disabled={isStatic} aria-label="Go to end" onClick={() => { setPlaying(false); setFrame(maxFrame); }}>
-                  <IconToEnd />
-                </button>
-              </div>
-
-              <input
-                className="transport-scrub"
-                aria-label="Seek frame"
-                disabled={isStatic}
-                type="range"
-                min={0}
-                max={maxFrame}
-                value={frame}
-                onChange={(e) => setFrame(Number(e.target.value))}
-              />
-
-              <span className="transport-time">
-                {(frame / timeline.fps).toFixed(2)}s <small>/ {timeline.duration}s · f{String(frame).padStart(3, '0')}</small>
-              </span>
-
-              <label className="transport-field">
-                FPS
-                <select
-                  aria-label="Frame rate"
-                  value={timeline.fps}
-                  onChange={(e) => {
-                    const next = Number(e.target.value);
-                    setFrame((f) => Math.min(Math.round(timeline.duration * next) - 1, Math.round((f / timeline.fps) * next)));
-                    updateSceneTimeline({ fps: next });
-                  }}
-                >
-                  <option value={24}>24</option>
-                  <option value={30}>30</option>
-                  <option value={60}>60</option>
-                </select>
-              </label>
-
-              <label className="transport-field">
-                Dur
-                <input
-                  aria-label="Duration in seconds"
-                  type="number"
-                  min={1}
-                  max={600}
-                  value={timeline.duration}
-                  onChange={(e) => {
-                    const v = Number(e.target.value);
-                    if (v >= 1 && v <= 600) {
-                      updateSceneTimeline({
-                        duration: v,
-                        workEnd: timeline.workEnd === timeline.duration ? v : Math.min(timeline.workEnd, v),
-                      });
-                    }
-                  }}
-                />
-              </label>
-
-              <label className="transport-field">
-                Loop
-                <select
-                  aria-label="Loop mode"
-                  value={timeline.loopMode}
-                  onChange={(e) => updateSceneTimeline({ loopMode: e.target.value as LoopMode })}
-                >
-                  {LOOP_MODES.filter((m) => (m === 'periodic' ? info.caps.periodicLoop : true)).map((m) => (
-                    <option key={m} value={m}>
-                      {m === 'periodic' ? 'Periodic' : m === 'pingpong' ? 'Ping-pong' : m.charAt(0).toUpperCase() + m.slice(1)}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <button
-                type="button"
-                className="ui-btn ui-btn-ghost ui-btn-sm"
-                onClick={() => setShowWorkArea((v) => !v)}
-              >
-                Range
-              </button>
-            </div>
-
-            {showWorkArea && (
-              <div className="work-area-drawer">
-                <label className="transport-field">
-                  In (s)
-                  <input
-                    type="number"
-                    min={0}
-                    max={timeline.workEnd - 0.1}
-                    step={0.1}
-                    value={timeline.workStart}
-                    onChange={(e) => updateSceneTimeline({ workStart: Math.max(0, Number(e.target.value)) })}
-                  />
-                </label>
-                <label className="transport-field">
-                  Out (s)
-                  <input
-                    type="number"
-                    min={timeline.workStart + 0.1}
-                    max={timeline.duration}
-                    step={0.1}
-                    value={timeline.workEnd}
-                    onChange={(e) => updateSceneTimeline({ workEnd: Math.min(timeline.duration, Number(e.target.value)) })}
-                  />
-                </label>
-                <button
-                  type="button"
-                  className="ui-btn ui-btn-sm"
-                  onClick={() => updateSceneTimeline({ workStart: 0, workEnd: timeline.duration })}
-                >
-                  Full range
-                </button>
-                {!info.caps.periodicLoop && (
-                  <span style={{ color: 'var(--warn)' }}>
-                    Stateful simulation: restart does not guarantee a seamless loop.
-                  </span>
-                )}
-              </div>
-            )}
-          </div>
+          {/* Connected Timeline, Graph Editor & Modifiers (K03) */}
+          <Timeline
+            open={showTimeline}
+            onToggleOpen={() => setShowTimeline((v) => !v)}
+            playing={playing}
+            onTogglePlay={() => setPlaying((v) => !v)}
+            frame={frame}
+            timeline={timeline}
+            isStatic={isStatic}
+            isPeriodic={info.caps.periodicLoop && isScenePureVector(compositorInput)}
+            tracks={motionTracks}
+            modifiers={layerModifiers}
+            autoKey={autoKey}
+            onToggleAutoKey={() => setAutoKey((v) => !v)}
+            onSeekFrame={(f) => {
+              setPlaying(false);
+              setFrame(Math.max(0, Math.min(maxFrame, f)));
+            }}
+            onUpdateTimeline={updateSceneTimeline}
+            onSetTracks={(next) => setActiveTracks(next as never)}
+            onSetModifiers={(next) => setActiveModifiers(next as never)}
+            baseParamValue={(key) => Number((p as Record<string, unknown>)[key] ?? 0)}
+          />
         </main>
 
         {/* Right Resizable Inspector */}
@@ -1243,7 +1426,7 @@ export default function Editor({
                 duration={timeline.duration}
                 effectToAdd={effectToAdd}
                 onChooseEffect={setEffectToAdd}
-                onSet={(patch, rec) => updateActiveParams(patch, rec)}
+                onSet={applyParamUpdate}
                 onCommit={commitGesture}
                 onToggleLock={toggleLock}
                 onSetTracks={(fn) => setActiveTracks(fn(tracks))}
@@ -1257,6 +1440,7 @@ export default function Editor({
                   updateActiveParams({ ...defaults, ...(first?.patch ?? {}), tool: p.tool }, true);
                   clearInteractions();
                   stageRef.current?.resetSimulation();
+                  compStageRef.current?.resetSimulation();
                   setNotice('Parameters reset');
                 }}
               />
@@ -1285,6 +1469,20 @@ export default function Editor({
         />
       )}
 
+      {/* Command Search in Editor Context (K07) */}
+      <CommandSearch
+        open={searchOpen}
+        onClose={() => setSearchOpen(false)}
+        navigate={navigate}
+        onApplyEffect={handleApplyEffect}
+        onSelectFont={handleApplyFont}
+        onApplyPreset={handleApplyKairoPreset}
+        onOpenTool={(t) => {
+          updateLayer(layer.id, { kind: 'engine', engineId: t, name: getToolInfo(t).name });
+          setNotice(`Switched layer to ${getToolInfo(t).name}`);
+        }}
+      />
+
       {/* Shortcuts Dialog */}
       {showShortcuts && (
         <div className="ui-backdrop" onClick={() => setShowShortcuts(false)}>
@@ -1298,6 +1496,7 @@ export default function Editor({
             <div className="ui-dialog-body">
               <div className="shortcut-list">
                 {[
+                  ['Command Search', 'Ctrl+K'],
                   ['Play / Pause', 'Space'],
                   ['Step frame', '← / →'],
                   ['Undo / Redo', 'Ctrl+Z / Ctrl+Shift+Z'],
@@ -1307,6 +1506,7 @@ export default function Editor({
                   ['Toggle panels', '[ / ]'],
                   ['Reset view', 'R'],
                   ['Pan canvas', 'Alt + Drag'],
+                  ['Nudge layer (Move mode)', 'Arrow keys (Shift ×10)'],
                 ].map(([label, key]) => (
                   <div className="shortcut-item" key={label}>
                     <span>{label}</span>

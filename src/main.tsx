@@ -170,7 +170,7 @@ function App() {
     return (
       <Suspense fallback={<div className="editor-loading">Opening project…</div>}>
         {route.exporting ? (
-          <ExportStudio projectId={route.projectId} navigate={navigate} />
+          <ExportStudio key={`exp-${route.projectId}`} projectId={route.projectId} navigate={navigate} />
         ) : (
           <Editor
             key={route.projectId}
@@ -186,7 +186,7 @@ function App() {
   return (
     <Suspense fallback={<div className="editor-loading">Opening engine…</div>}>
       {route.exporting ? (
-        <ExportStudio toolId={route.toolId} navigate={navigate} />
+        <ExportStudio key={`exp-tool-${route.toolId}`} toolId={route.toolId} navigate={navigate} />
       ) : (
         <Editor key={route.toolId} toolId={route.toolId} navigate={navigate} />
       )}

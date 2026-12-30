@@ -374,19 +374,46 @@ export default function Gallery({ navigate }: { navigate: (path: string) => void
         ) : view !== 'projects' ? (
           <>
             {view === 'discover' && (
-              <div className="focused-strip" aria-label="Focused tools">
-                {FOCUSED_TOOLS.map((ft) => (
-                  <button
-                    key={ft.id}
-                    type="button"
-                    className="focused-card"
-                    onClick={() => navigate(`${import.meta.env.BASE_URL}#/tools/${ft.id}`)}
-                  >
-                    <strong>{ft.name}</strong>
-                    <span>{ft.sub}</span>
-                  </button>
-                ))}
-              </div>
+              <>
+                <section className="kairo-hero" aria-label="Featured studio overview">
+                  <div className="kairo-hero-copy">
+                    <h1>Motion typography &amp; procedural graphics.</h1>
+                    <p>Local-first multi-layer studio for kinetic type, GPU simulations, optical materials, and frame-accurate exports.</p>
+                    <div className="kairo-hero-actions">
+                      <button
+                        type="button"
+                        className="ui-btn ui-btn-primary"
+                        onClick={() => void handleOpenPreset('kp-latitude-globe')}
+                      >
+                        Open Studio
+                      </button>
+                      <button
+                        type="button"
+                        className="ui-btn"
+                        onClick={() => setView('presets')}
+                      >
+                        Browse Presets
+                      </button>
+                    </div>
+                  </div>
+                  <div className="kairo-hero-art">
+                    <PresetThumb preset={KAIRO_PRESETS.find((x) => x.id === 'kp-mobius-band') ?? KAIRO_PRESETS[0]} />
+                  </div>
+                </section>
+                <div className="focused-strip" aria-label="Focused tools">
+                  {FOCUSED_TOOLS.map((ft) => (
+                    <button
+                      key={ft.id}
+                      type="button"
+                      className="focused-card"
+                      onClick={() => navigate(`${import.meta.env.BASE_URL}#/tools/${ft.id}`)}
+                    >
+                      <strong>{ft.name}</strong>
+                      <span>{ft.sub}</span>
+                    </button>
+                  ))}
+                </div>
+              </>
             )}
             <div className="home-toolbar">
               <div className="home-categories" role="group" aria-label="Filter by category">
