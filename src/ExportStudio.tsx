@@ -22,6 +22,7 @@ import { renderQueue, type RenderJob } from './export/renderQueue';
 import { runUnifiedSceneExport } from './export/unifiedRender';
 import { CompositorStage } from './components/CompositorStage';
 import { IconBack, IconExport, IconStepBack, IconStepForward } from './components/Icons';
+import { trackEvent } from './privacy/consent';
 import type { LiveEngine, PointerState } from './engine/types';
 import './exportStudio.css';
 
@@ -859,6 +860,7 @@ export default function ExportStudio({
       }
     } catch (e) {
       if ((e as DOMException)?.name !== 'AbortError') {
+        trackEvent('export_failed', { format });
         setError(e instanceof Error ? e.message : 'Export failed.');
       }
     } finally {

@@ -4,15 +4,19 @@ import './design/index.css';
 import './style.css';
 import './features.css';
 import Gallery, { recordRecent } from './Gallery';
+import LandingPage from './LandingPage';
 import { tools, type ToolId } from './registry';
 import { KAIRO_PRESETS, instantiatePresetScene } from './presets/kairoPresets';
 import { createProject } from './projectModel';
 import { persistProject } from './projectStore';
+import { PrivacyProvider } from './privacy/PrivacyProvider';
+import { trackEvent } from './privacy/consent';
 
 const Editor = lazy(() => import('./Editor'));
 const ExportStudio = lazy(() => import('./ExportStudio'));
 const DesignShowcase = lazy(() => import('./components/DesignShowcase'));
 const CreditsPage = lazy(() => import('./components/CreditsPage'));
+const PrivacyPage = lazy(() => import('./components/PrivacyPage'));
 const PosterMotion = lazy(() => import('./tools/PosterMotion'));
 const LogoMotion = lazy(() => import('./tools/LogoMotion'));
 const TypeClock = lazy(() => import('./tools/TypeClock'));
@@ -29,11 +33,14 @@ if (oldRoute && /^\/tools\/[a-z-]+\/?$/i.test(oldRoute)) {
 }
 
 type FocusedToolId = 'poster-motion' | 'logo-motion' | 'type-clock' | 'launch-timer';
+type StudioTab = 'discover' | 'presets' | 'projects' | 'favorites';
 
 type Route =
-  | { kind: 'home' }
+  | { kind: 'landing' }
+  | { kind: 'studio'; tab: StudioTab }
   | { kind: 'design-system' }
   | { kind: 'credits' }
+  | { kind: 'privacy' }
   | { kind: 'focused'; id: FocusedToolId }
   | { kind: 'preset'; presetId: string }
   | { kind: 'tool'; toolId: ToolId; exporting: boolean }
@@ -41,13 +48,20 @@ type Route =
   | { kind: 'not-found' };
 
 const FOCUSED_SET = new Set<string>(['poster-motion', 'logo-motion', 'type-clock', 'launch-timer']);
+const STUDIO_TABS = new Set<string>(['discover', 'presets', 'projects', 'favorites']);
 
 function resolve(): Route {
   const rawHash = location.hash.slice(1) || '/';
-  const path = rawHash.split('?')[0];
-  if (path === '/' || path === '') return { kind: 'home' };
+  const [path, qs = ''] = rawHash.split('?');
+  if (path === '/' || path === '') return { kind: 'landing' };
+  if (path === '/studio' || path === '/studio/' || path === '/discover' || path === '/discover/') {
+    const rawTab = new URLSearchParams(qs).get('tab') || 'discover';
+    const tab = (STUDIO_TABS.has(rawTab) ? rawTab : 'discover') as StudioTab;
+    return { kind: 'studio', tab };
+  }
   if (path === '/design-system') return { kind: 'design-system' };
   if (path === '/credits') return { kind: 'credits' };
+  if (path === '/privacy') return { kind: 'privacy' };
 
   const presetMatch = path.match(/^\/presets\/([^/]+)\/?$/);
   if (presetMatch) return { kind: 'preset', presetId: presetMatch[1] };
@@ -80,9 +94,10 @@ function PresetLoader({ presetId, navigate }: { presetId: string; navigate: (pat
   useEffect(() => {
     const preset = KAIRO_PRESETS.find((p) => p.id === presetId);
     if (!preset) {
-      navigate(import.meta.env.BASE_URL);
+      navigate(`${import.meta.env.BASE_URL}#/studio?tab=presets`);
       return;
     }
+    trackEvent('preset_open');
     const proj = createProject('TYPE', { name: preset.name, width: preset.width, height: preset.height });
     const scene = instantiatePresetScene(preset);
     proj.scenes = [scene];
@@ -91,49 +106,26 @@ function PresetLoader({ presetId, navigate }: { presetId: string; navigate: (pat
       .then(() => {
         navigate(`${import.meta.env.BASE_URL}#/projects/${proj.id}/scenes/${scene.id}`);
       })
-      .catch(() => navigate(import.meta.env.BASE_URL));
+      .catch(() => navigate(`${import.meta.env.BASE_URL}#/studio`));
   }, [presetId, navigate]);
 
   return <div className="editor-loading">Opening preset…</div>;
 }
 
-function App() {
-  const [route, setRoute] = useState<Route>(resolve);
-
-  useEffect(() => {
-    const onPop = () => setRoute(resolve());
-    window.addEventListener('popstate', onPop);
-    window.addEventListener('hashchange', onPop);
-    return () => {
-      window.removeEventListener('popstate', onPop);
-      window.removeEventListener('hashchange', onPop);
-    };
-  }, []);
-
-  const navigate = (path: string) => {
-    history.pushState({}, '', path);
-    const next = resolve();
-    setRoute(next);
-    if (next.kind === 'tool') recordRecent(next.toolId);
-    window.scrollTo(0, 0);
-  };
-
-  useEffect(() => {
-    if (route.kind === 'tool') recordRecent(route.toolId);
-  }, [route]);
-
+function AppInner({ route, navigate }: { route: Route; navigate: (path: string) => void }) {
   if (route.kind === 'not-found') {
     return (
       <div className="editor-loading">
         <span>Page not found.</span>
-        <button type="button" className="ui-btn" onClick={() => navigate(import.meta.env.BASE_URL)}>
-          Back to Discover
+        <button type="button" className="ui-btn" onClick={() => navigate(`${import.meta.env.BASE_URL}#/studio`)}>
+          Open Studio
         </button>
       </div>
     );
   }
 
-  if (route.kind === 'home') return <Gallery navigate={navigate} />;
+  if (route.kind === 'landing') return <LandingPage navigate={navigate} />;
+  if (route.kind === 'studio') return <Gallery navigate={navigate} initialView={route.tab} />;
 
   if (route.kind === 'design-system') {
     return (
@@ -147,6 +139,14 @@ function App() {
     return (
       <Suspense fallback={<div className="editor-loading">Loading credits…</div>}>
         <CreditsPage navigate={navigate} />
+      </Suspense>
+    );
+  }
+
+  if (route.kind === 'privacy') {
+    return (
+      <Suspense fallback={<div className="editor-loading">Loading privacy settings…</div>}>
+        <PrivacyPage navigate={navigate} />
       </Suspense>
     );
   }
@@ -191,6 +191,44 @@ function App() {
         <Editor key={route.toolId} toolId={route.toolId} navigate={navigate} />
       )}
     </Suspense>
+  );
+}
+
+function App() {
+  const [route, setRoute] = useState<Route>(resolve);
+
+  useEffect(() => {
+    const onPop = () => setRoute(resolve());
+    window.addEventListener('popstate', onPop);
+    window.addEventListener('hashchange', onPop);
+    return () => {
+      window.removeEventListener('popstate', onPop);
+      window.removeEventListener('hashchange', onPop);
+    };
+  }, []);
+
+  const navigate = (path: string) => {
+    history.pushState({}, '', path);
+    const next = resolve();
+    setRoute(next);
+    if (next.kind === 'tool') {
+      recordRecent(next.toolId);
+      trackEvent('tool_open', { tool: next.toolId });
+    }
+    window.scrollTo(0, 0);
+  };
+
+  useEffect(() => {
+    if (route.kind === 'tool') {
+      recordRecent(route.toolId);
+      trackEvent('tool_open', { tool: route.toolId });
+    }
+  }, [route]);
+
+  return (
+    <PrivacyProvider onNavigate={navigate}>
+      <AppInner route={route} navigate={navigate} />
+    </PrivacyProvider>
   );
 }
 

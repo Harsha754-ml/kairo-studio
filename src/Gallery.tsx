@@ -24,6 +24,7 @@ import { instantiatePresetScene, KAIRO_PRESETS } from './presets/kairoPresets';
 import { CommandSearch, FOCUSED_TOOLS } from './components/CommandSearch';
 import { PresetThumb } from './components/PresetThumb';
 import { SceneDialog } from './components/SceneDialog';
+import { usePrivacy } from './privacy/PrivacyProvider';
 import {
   IconCopy,
   IconEdit,
@@ -115,8 +116,15 @@ function downloadJson(text: string, filename: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export default function Gallery({ navigate }: { navigate: (path: string) => void }) {
-  const [view, setView] = useState<HomeView>('discover');
+export default function Gallery({
+  navigate,
+  initialView = 'discover',
+}: {
+  navigate: (path: string) => void;
+  initialView?: HomeView;
+}) {
+  const { openSettings } = usePrivacy();
+  const [view, setView] = useState<HomeView>(initialView);
   const [category, setCategory] = useState<string>('All');
   const [presetFamily, setPresetFamily] = useState<string>('all');
   const [query, setQuery] = useState('');
@@ -126,6 +134,10 @@ export default function Gallery({ navigate }: { navigate: (path: string) => void
   const [searchOpen, setSearchOpen] = useState(false);
   const [notice, setNotice] = useState('');
   const importRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setView(initialView);
+  }, [initialView]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -254,7 +266,7 @@ export default function Gallery({ navigate }: { navigate: (path: string) => void
           href={import.meta.env.BASE_URL}
           onClick={(e) => {
             e.preventDefault();
-            setView('discover');
+            navigate(import.meta.env.BASE_URL);
           }}
         >
           <KairoMark />
@@ -624,7 +636,24 @@ export default function Gallery({ navigate }: { navigate: (path: string) => void
 
       <footer className="home-footer">
         <span>Kairo Studio</span>
-        <div style={{ display: 'flex', gap: 16 }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 16, alignItems: 'center' }}>
+          <button
+            type="button"
+            className="pr-btn-link"
+            style={{ fontSize: 'inherit', padding: 0, textDecoration: 'none' }}
+            onClick={openSettings}
+          >
+            Privacy &amp; cookie settings
+          </button>
+          <a
+            href="#/privacy"
+            onClick={(e) => {
+              e.preventDefault();
+              navigate(`${import.meta.env.BASE_URL}#/privacy`);
+            }}
+          >
+            Privacy
+          </a>
           <a
             href="#/credits"
             onClick={(e) => {
