@@ -1,0 +1,31 @@
+name: Bug report
+description: Report a rendering, export, or interface issue in Kairo Studio
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Briefly describe what you did and what went wrong. Do not paste private artwork or filenames unless you want to share them.
+      placeholder: Expected vs actual behavior...
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open...
+        2. Change...
+        3. Export...
+    validations:
+      required: false
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Optional diagnostics
+      description: Only include fields you choose to share.
+      placeholder: Browser, tool, export format, app revision...
+    validations:
+      required: false

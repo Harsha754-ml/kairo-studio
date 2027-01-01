@@ -423,7 +423,7 @@ export function instantiatePresetScene(preset: KairoPreset): Scene {
     preset.name
   );
   typeLayer.kind = 'type';
-  typeLayer.typeConfig = { ...DEFAULT_TYPE_CONFIG, foreground: preset.foreground, secondary: preset.secondary, background: preset.background, ...preset.typeConfig };
+  typeLayer.typeConfig = { ...DEFAULT_TYPE_CONFIG, foreground: preset.foreground, secondary: preset.secondary, background: preset.background, ...preset.typeConfig, transparent: true };
   layers.push(typeLayer);
 
   if (preset.adjustmentVariant) {

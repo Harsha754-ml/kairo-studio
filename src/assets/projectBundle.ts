@@ -3,7 +3,6 @@
  * Packages project.json + referenced local binary assets (images, videos, SVGs, fonts)
  * so projects move cleanly across reloads and machines.
  */
-import { unzipSync, zipSync } from 'fflate';
 import { migrateToProjectV3, serializeProjectV3, type Project } from '../projectModel';
 import { loadAsset, saveAsset, type AssetKind, type StoredAsset } from './assetStore';
 
@@ -81,6 +80,7 @@ export async function exportProjectBundle(project: Project): Promise<{ blob: Blo
     JSON.stringify({ format: 'kairo-bundle-v1', createdAt: new Date().toISOString(), assets: manifest }, null, 2)
   );
 
+  const { zipSync } = await import('fflate');
   const zipped = zipSync(files, { level: 1 });
   return {
     blob: new Blob([zipped as BlobPart], { type: 'application/zip' }),
@@ -102,6 +102,7 @@ export async function importProjectBundle(blob: Blob): Promise<BundleImportResul
   if (blob.size > MAX_BUNDLE_BYTES) {
     throw new Error('Bundle exceeds 160 MB safety limit.');
   }
+  const { unzipSync } = await import('fflate');
   const bytes = new Uint8Array(await blob.arrayBuffer());
   let headerTotal = 0;
   let headerCount = 0;

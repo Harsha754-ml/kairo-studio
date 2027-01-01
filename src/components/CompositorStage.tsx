@@ -31,6 +31,7 @@ interface CompositorStageProps {
   gridSnap?: number;
   modifierSpeedScale?: number;
   showHandles?: boolean;
+  fit?: 'fit' | 'fill' | 'stretch';
   onInteraction?: (ev: InteractionEvent) => void;
   onMoveLayer?: (dx: number, dy: number) => void;
   onCommitTransform?: () => void;
@@ -56,6 +57,7 @@ export const CompositorStage = forwardRef<CompositorStageHandle, CompositorStage
       gridSnap = 0,
       modifierSpeedScale = 1,
       showHandles = false,
+      fit = 'fit',
       onInteraction,
       onMoveLayer,
       onCommitTransform,
@@ -257,7 +259,12 @@ export const CompositorStage = forwardRef<CompositorStageHandle, CompositorStage
           className="stage-canvas"
           data-testid="compositor-canvas"
           data-layer-count={scene.layers.filter((l: CompositorLayer) => l.enabled).length}
-          style={{ width: '100%', height: '100%', display: 'block' }}
+          style={{
+            width: '100%',
+            height: '100%',
+            display: 'block',
+            objectFit: fit === 'fill' ? 'cover' : fit === 'stretch' ? 'fill' : 'contain',
+          }}
         />
 
         {/* Non-exported overlay: safe guides, snap-to-center lines, active transform badge */}

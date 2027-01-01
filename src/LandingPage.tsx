@@ -9,6 +9,7 @@ import { HeroComposition } from './components/HeroComposition';
 import { PresetThumb } from './components/PresetThumb';
 import { KAIRO_PRESETS, type KairoPreset } from './presets/kairoPresets';
 import { usePrivacy } from './privacy/PrivacyProvider';
+import { ReportIssueModal } from './components/ReportIssueModal';
 import './landing.css';
 
 interface WorkItem {
@@ -157,6 +158,7 @@ function LazyPresetThumb({ preset }: { preset: KairoPreset }) {
 export default function LandingPage({ navigate }: { navigate: (path: string) => void }) {
   const { openSettings } = usePrivacy();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [reportOpen, setReportOpen] = useState(false);
 
   const go = (href: string) => (e: React.MouseEvent<HTMLAnchorElement>) => {
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
@@ -332,9 +334,14 @@ export default function LandingPage({ navigate }: { navigate: (path: string) => 
         <div className="lp-wrap">
           <div className="lp-footer-cta">
             <h2>Start a composition in the browser.</h2>
-            <a className="lp-btn-primary lp-btn-lg" href={`${BASE}#/studio`} onClick={go(`${BASE}#/studio`)}>
-              Open Studio
-            </a>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12 }}>
+              <a className="lp-btn-primary lp-btn-lg" href={`${BASE}#/studio`} onClick={go(`${BASE}#/studio`)}>
+                Open Studio
+              </a>
+              <a className="lp-btn-secondary lp-btn-lg" href={`${BASE}#/presets/kp-cadence-stack`} onClick={go(`${BASE}#/presets/kp-cadence-stack`)}>
+                Make your first loop
+              </a>
+            </div>
           </div>
 
           <div className="lp-footer-wordmark" aria-hidden="true">
@@ -364,6 +371,14 @@ export default function LandingPage({ navigate }: { navigate: (path: string) => 
               >
                 Privacy &amp; cookie settings
               </button>
+              <button
+                type="button"
+                className="pr-btn-link"
+                style={{ fontSize: 'inherit', padding: 0, textDecoration: 'none' }}
+                onClick={() => setReportOpen(true)}
+              >
+                Report a problem
+              </button>
               <a href={GITHUB_URL} target="_blank" rel="noreferrer">
                 GitHub
               </a>
@@ -371,6 +386,8 @@ export default function LandingPage({ navigate }: { navigate: (path: string) => 
           </div>
         </div>
       </footer>
+
+      <ReportIssueModal open={reportOpen} onClose={() => setReportOpen(false)} />
     </div>
   );
 }

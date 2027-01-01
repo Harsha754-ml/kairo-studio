@@ -342,6 +342,9 @@ export interface ProjectTemplate {
 }
 
 export const PROJECT_TEMPLATES: ProjectTemplate[] = [
+  { id: 'starter-square-social', name: 'Square social post', description: '1080 × 1080 · FORM harmonic loop', engineId: 'FORM', width: 1080, height: 1080, patch: { foreground: '#EFEFEF', secondary: '#D95131', background: '#111111', speed: 1, count: 28, size: 110 } },
+  { id: 'starter-portrait-story', name: 'Portrait story', description: '1080 × 1920 · WAVE contour loop', engineId: 'WAVE', width: 1080, height: 1920, patch: { foreground: '#EFEFEF', secondary: '#D95131', background: '#111111', speed: 1, count: 24, amplitude: 68 } },
+  { id: 'starter-widescreen-title', name: 'Widescreen title', description: '1920 × 1080 · TYPE kinetic title', engineId: 'TYPE', width: 1920, height: 1080, patch: { text: 'KAIRO STUDIO', foreground: '#EFEFEF', secondary: '#D95131', background: '#111111', speed: 1, size: 132 } },
   { id: 'fluid-square', name: 'Fluid study', description: '1080 × 1080 Navier–Stokes ink', engineId: 'LIQUID', width: 1080, height: 1080 },
   { id: 'optics-hd', name: 'Optical sculpture', description: '1920 × 1080 ray-marched glass', engineId: 'OPTICS', width: 1920, height: 1080 },
   { id: 'form-poster', name: 'Harmonic poster', description: '1080 × 1350 vector contours', engineId: 'FORM', width: 1080, height: 1350 },

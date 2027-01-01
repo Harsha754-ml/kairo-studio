@@ -13,13 +13,13 @@ import { ThemeControl } from './ThemeControl';
 import { createLiveEngine, hasLiveEngine } from './engine/liveRegistry';
 import { isScenePureVector, type CompositorLayer, type CompositorSceneInput } from './engine/compositor';
 import { applyMaterialOverlay } from './engine/materials';
-import { encodeAnimatedGif } from './engine/gifEncoder';
 import { detectCapabilities } from './engine/capabilities';
 import { applyDpiToPngBlob } from './export/pngMetadata';
 import { buildAnimatedSvg } from './export/animatedSvg';
 import { exportProjectBundle } from './assets/projectBundle';
 import { renderQueue, type RenderJob } from './export/renderQueue';
-import { runUnifiedSceneExport } from './export/unifiedRender';
+import { runUnifiedSceneExport, type UnifiedExportSpec } from './export/unifiedRender';
+import { isSceneVerifiedPeriodic, drawWithFraming, EXPORT_LIMITS } from './export/framing';
 import { CompositorStage } from './components/CompositorStage';
 import { IconBack, IconExport, IconStepBack, IconStepForward } from './components/Icons';
 import { trackEvent } from './privacy/consent';
@@ -237,7 +237,7 @@ export default function ExportStudio({
   const isLive = hasLiveEngine(activeTool);
   const canAnimate = info.caps.animated;
   const canAlpha = info.caps.transparency;
-  const isPeriodic = info.caps.periodicLoop;
+  const isPeriodicLegacy = info.caps.periodicLoop;
 
   useEffect(() => {
     let active = true;
@@ -301,7 +301,7 @@ export default function ExportStudio({
           snapshot.tracks,
           frame / fps
         ),
-        (frame / fps) * snapshot.params.speed,
+        (frame / fps) * (snapshot.params.speed ?? 1),
         snapshot.raster
       );
     } catch {
@@ -312,14 +312,21 @@ export default function ExportStudio({
   const compositorInput = useMemo<CompositorSceneInput | null>(() => {
     const sc = snapshot?.scene;
     if (!sc) return null;
+    // Keep logical scene dimensions intact so Fit/Fill/Stretch framing never stretches artwork!
+    const wantsAlpha = canAlpha && (bgMode === 'transparent' || (bgMode === 'original' && Boolean(snapshot?.params.transparent)));
     return {
-      width,
-      height,
+      width: sc.dimensions.width,
+      height: sc.dimensions.height,
       background: bgMode === 'solid' ? matteColor : sc.background,
-      transparent: canAlpha && bgMode === 'transparent',
+      transparent: wantsAlpha,
       layers: sc.layers as unknown as CompositorLayer[],
     };
-  }, [snapshot?.scene, width, height, bgMode, matteColor, canAlpha]);
+  }, [snapshot?.scene, snapshot?.params.transparent, bgMode, matteColor, canAlpha]);
+
+  const isPeriodic = useMemo(
+    () => (compositorInput ? isSceneVerifiedPeriodic(compositorInput, rangeStart, rangeEnd) : isPeriodicLegacy),
+    [compositorInput, rangeStart, rangeEnd, isPeriodicLegacy]
+  );
 
   const useCompositor = useMemo(() => {
     if (!compositorInput) return false;
@@ -508,35 +515,46 @@ export default function ExportStudio({
 
     setBusy(true);
     try {
-      // Unified multi-layer / type / adjustment / object compositor export (K05)
-      if (useCompositor && compositorInput && format !== 'svg' && format !== 'animated-svg' && format !== 'svg-sequence') {
-        const controller = new AbortController();
-        abortRef.current = controller;
-        const blob = await runUnifiedSceneExport({
-          scene: compositorInput,
-          format: format as Parameters<typeof runUnifiedSceneExport>[0]['format'],
+      const makeSpec = (signal: AbortSignal, progress: UnifiedExportSpec['progress']): UnifiedExportSpec | null => {
+        if (!compositorInput) return null;
+        return {
+          projectId: snapshot.projectId,
+          sceneId: snapshot.sceneId,
+          scene: structuredClone(compositorInput),
+          sourceWidth: compositorInput.width,
+          sourceHeight: compositorInput.height,
+          format: format as UnifiedExportSpec['format'],
           width,
           height,
+          fit,
           dpi,
           quality,
           fps: videoFps,
           duration: videoDuration,
+          stillTime: frame / fps,
+          stillFrame: frame,
           rangeStart,
           rangeEnd,
-          loopMode: rangeMode === 'repeat' ? 'periodic' : rangeMode === 'pingpong' ? 'pingpong' : rangeMode === 'stretch' ? 'stretch' : 'freeze',
+          loopMode:
+            rangeMode === 'repeat'
+              ? isPeriodic
+                ? 'periodic'
+                : 'restart'
+              : rangeMode === 'pingpong'
+              ? 'pingpong'
+              : rangeMode === 'stretch'
+              ? 'stretch'
+              : 'freeze',
           bitrateMbps: bitrate,
-          transparent: canAlpha && bgMode === 'transparent',
+          transparent: canAlpha && (bgMode === 'transparent' || (bgMode === 'original' && Boolean(snapshot.params.transparent))),
           matteColor: effectiveBg ?? matteColor,
           codec,
           raster: snapshot.raster,
-          interactionLog: snapshot.interactionLog,
-          signal: controller.signal,
-          progress: (current, total) => setProgress({ current, total }),
-        });
-        const ext = format === 'jpeg' ? 'jpg' : format.includes('sequence') ? 'zip' : format;
-        trigger(blob, `${safeName}.${ext}`);
-        return;
-      }
+          interactionLog: snapshot.interactionLog ? structuredClone(snapshot.interactionLog) : undefined,
+          signal,
+          progress,
+        };
+      };
 
       if (format === 'svg') {
         trigger(new Blob([outputSvg], { type: 'image/svg+xml' }), `${safeName}.svg`);
@@ -544,21 +562,39 @@ export default function ExportStudio({
       }
 
       if (format === 'animated-svg') {
-        const animSvg = await buildAnimatedSvg({
+        const res = await buildAnimatedSvg({
           params: snapshot.params,
+          tracks: snapshot.tracks,
           width,
           height,
           duration: videoDuration,
+          rangeStart,
+          rangeEnd,
+          loopMode: rangeMode === 'repeat' ? (isPeriodic ? 'periodic' : 'restart') : rangeMode === 'pingpong' ? 'pingpong' : rangeMode === 'stretch' ? 'stretch' : 'freeze',
           fps: videoFps,
-          samples: Math.min(24, Math.max(6, Math.round(videoDuration * 2))),
           background: effectiveBg,
           fit,
         });
-        trigger(new Blob([animSvg], { type: 'image/svg+xml' }), `${safeName}-animated.svg`);
+        if (res.capped) {
+          setError(`Animated SVG sampled at ${res.actualFps.toFixed(1)} fps (${res.actualSamples} frames, max ${EXPORT_LIMITS.animatedSvg.maxSamples}).`);
+        }
+        trigger(new Blob([res.svg], { type: 'image/svg+xml' }), `${safeName}-animated.svg`);
         return;
       }
 
-      // Direct still-image fidelity using captured frame when available for stateful engines!
+      // Unified single contract for every still, GIF, sequence, and video export with a scene snapshot
+      if (compositorInput && format !== 'svg-sequence') {
+        const controller = new AbortController();
+        abortRef.current = controller;
+        const spec = makeSpec(controller.signal, (current, total) => setProgress({ current, total }));
+        if (!spec) throw Error('Scene snapshot unavailable.');
+        const blob = await runUnifiedSceneExport(spec);
+        const ext = format === 'jpeg' ? 'jpg' : format.includes('sequence') ? 'zip' : format;
+        trigger(blob, `${safeName}.${ext}`);
+        return;
+      }
+
+      // Direct still-image fidelity using captured frame when available for stateful engines without compositor scene
       if (isStill && isLive && snapshot.capturedFrameDataUrl && info.caps.stateReplay) {
         const img = new Image();
         await new Promise<void>((res, rej) => {
@@ -569,12 +605,12 @@ export default function ExportStudio({
         const out = document.createElement('canvas');
         out.width = width;
         out.height = height;
-        const ctx = out.getContext('2d')!;
+        const ctx = out.getContext('2d', { alpha: format === 'png' || format === 'webp' })!;
         if (effectiveBg || format === 'jpeg') {
           ctx.fillStyle = effectiveBg ?? matteColor;
           ctx.fillRect(0, 0, width, height);
         }
-        ctx.drawImage(img, 0, 0, width, height);
+        drawWithFraming(ctx, img, img.naturalWidth, img.naturalHeight, width, height, fit);
         let blob = await new Promise<Blob | null>((res) => out.toBlob(res, `image/${format}`, quality));
         if (!blob) throw Error(`${format.toUpperCase()} encoding failed.`);
         if (format === 'png') blob = await applyDpiToPngBlob(blob, dpi);
@@ -582,53 +618,7 @@ export default function ExportStudio({
         return;
       }
 
-      // GIF export
-      if (isGif) {
-        const controller = new AbortController();
-        abortRef.current = controller;
-        const framesData: Uint8ClampedArray[] = [];
-        const c = document.createElement('canvas');
-        c.width = width;
-        c.height = height;
-        const ctx = c.getContext('2d')!;
-        const eng = isLive ? await createLiveEngine(activeTool) : null;
-        if (eng) eng.mount(c);
-        try {
-          for (let i = 0; i < totalFrames; i++) {
-            if (controller.signal.aborted) throw new DOMException('Cancelled', 'AbortError');
-            const compTime = compositionTime(i, videoFps, rangeStart, rangeEnd, totalFrames, rangeMode);
-            const p = applyTracks(snapshot.params, snapshot.tracks, compTime);
-            if (eng) {
-              eng.render({
-                width, height, dpr: 1, time: compTime * p.speed, dt: 1 / videoFps, frame: i, playing: true,
-                pointer: pointerAtTime(snapshot.interactionLog, compTime),
-                params: { ...p, transparent: false }, raster: snapshot.raster, quality: 'high',
-              });
-            } else if (draw) {
-              const svg = framed(draw(p, compTime * p.speed, snapshot.raster), width, height, fit, effectiveBg ?? '#111111');
-              const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
-              try {
-                const img = new Image();
-                await new Promise<void>((res, rej) => { img.onload = () => res(); img.onerror = () => rej(Error('Frame render failed')); img.src = url; });
-                ctx.fillStyle = effectiveBg ?? '#111111';
-                ctx.fillRect(0, 0, width, height);
-                ctx.drawImage(img, 0, 0, width, height);
-              } finally {
-                URL.revokeObjectURL(url);
-              }
-            }
-            framesData.push(ctx.getImageData(0, 0, width, height).data);
-            setProgress({ current: i + 1, total: totalFrames });
-            await new Promise((r) => setTimeout(r, 0));
-          }
-          trigger(encodeAnimatedGif(width, height, framesData, videoFps), `${safeName}.gif`);
-        } finally {
-          eng?.dispose();
-        }
-        return;
-      }
-
-      // PNG sequence ZIP
+      // SVG-only fallback: PNG sequence ZIP
       if (format === 'png-sequence' && !isLive && draw) {
         const controller = new AbortController();
         abortRef.current = controller;
@@ -644,7 +634,7 @@ export default function ExportStudio({
         return;
       }
 
-      // Video MP4/WebM (SVG path)
+      // SVG-only fallback: Video MP4/WebM
       if (isVideo && codec && draw && !isLive) {
         const controller = new AbortController();
         abortRef.current = controller;
@@ -661,128 +651,7 @@ export default function ExportStudio({
         return;
       }
 
-      // Live GPU / Canvas2D still capture (stateless or non-cached)
-      if (isStill && isLive) {
-        const gpuCanvas = document.createElement('canvas');
-        gpuCanvas.width = width;
-        gpuCanvas.height = height;
-        const eng = await createLiveEngine(activeTool);
-        if (!eng) throw Error('Renderer unavailable.');
-        try {
-          eng.mount(gpuCanvas);
-          const p = applyTracks(snapshot.params, snapshot.tracks, frame / fps);
-          const warm = eng.isStateful ? 24 : 1;
-          for (let i = 0; i < warm; i++) {
-            eng.render({
-              width, height, dpr: 1, time: (frame / fps) * p.speed + i * 0.025, dt: 0.025, frame,
-              playing: Boolean(eng.isStateful),
-              pointer: pointerAtTime(snapshot.interactionLog, frame / fps),
-              params: { ...p, transparent: canAlpha && bgMode === 'transparent' },
-              raster: snapshot.raster, quality: 'high',
-            });
-          }
-          const out = document.createElement('canvas');
-          out.width = width;
-          out.height = height;
-          const octx = out.getContext('2d')!;
-          if (effectiveBg || format === 'jpeg') {
-            octx.fillStyle = effectiveBg ?? matteColor;
-            octx.fillRect(0, 0, width, height);
-          }
-          octx.drawImage(gpuCanvas, 0, 0, width, height);
-          if (p.material !== 'none') applyMaterialOverlay(octx, width, height, p, (frame / fps) * p.speed);
-          let blob = await new Promise<Blob | null>((res) => out.toBlob(res, `image/${format}`, quality));
-          if (!blob) throw Error(`${format.toUpperCase()} encoding failed.`);
-          if (format === 'png') blob = await applyDpiToPngBlob(blob, dpi);
-          trigger(blob, `${safeName}.${format === 'jpeg' ? 'jpg' : format}`);
-        } finally {
-          eng.dispose();
-        }
-        return;
-      }
-
-      // Live GPU Video (MP4 / WebM) — supports long durations via incremental CanvasSource encoding
-      if (isVideo && codec && isLive) {
-        const { BufferTarget, CanvasSource, Output, Mp4OutputFormat, WebMOutputFormat, Quality } = await import('mediabunny');
-        const controller = new AbortController();
-        abortRef.current = controller;
-        const gpuCanvas = document.createElement('canvas');
-        gpuCanvas.width = width;
-        gpuCanvas.height = height;
-        const eng = await createLiveEngine(activeTool);
-        if (!eng) throw Error('GPU video renderer unavailable.');
-        const outCanvas = document.createElement('canvas');
-        outCanvas.width = width;
-        outCanvas.height = height;
-        const octx = outCanvas.getContext('2d', { alpha: false })!;
-        const target = new BufferTarget();
-        const output = new Output({ format: format === 'mp4' ? new Mp4OutputFormat() : new WebMOutputFormat(), target });
-        const source = new CanvasSource(outCanvas, { codec, quality: new Quality({ bitrate: bitrate * 1_000_000 }) });
-        output.addVideoTrack(source, { frameRate: videoFps });
-        try {
-          eng.mount(gpuCanvas);
-          await output.start();
-          for (let i = 0; i < totalFrames; i++) {
-            if (controller.signal.aborted) throw new DOMException('Cancelled', 'AbortError');
-            const compTime = compositionTime(i, videoFps, rangeStart, rangeEnd, totalFrames, rangeMode);
-            const p = applyTracks(snapshot.params, snapshot.tracks, compTime);
-            eng.render({
-              width, height, dpr: 1, time: compTime * p.speed, dt: 1 / videoFps, frame: i, playing: true,
-              pointer: pointerAtTime(snapshot.interactionLog, compTime),
-              params: { ...p, transparent: false }, raster: snapshot.raster, quality: 'high',
-            });
-            octx.fillStyle = effectiveBg ?? matteColor;
-            octx.fillRect(0, 0, width, height);
-            octx.drawImage(gpuCanvas, 0, 0, width, height);
-            if (p.material !== 'none') applyMaterialOverlay(octx, width, height, p, compTime * p.speed);
-            await source.add(i / videoFps, 1 / videoFps);
-            setProgress({ current: i + 1, total: totalFrames });
-          }
-          await output.finalize();
-          if (!target.buffer) throw Error('Encoder produced no output.');
-          trigger(new Blob([target.buffer], { type: format === 'mp4' ? 'video/mp4' : 'video/webm' }), `${safeName}.${format}`);
-        } finally {
-          eng.dispose();
-        }
-        return;
-      }
-
-      // Live PNG sequence ZIP
-      if (format === 'png-sequence' && isLive) {
-        const { zipSync } = await import('fflate');
-        const controller = new AbortController();
-        abortRef.current = controller;
-        const gpuCanvas = document.createElement('canvas');
-        gpuCanvas.width = width;
-        gpuCanvas.height = height;
-        const eng = await createLiveEngine(activeTool);
-        if (!eng) throw Error('Sequence renderer unavailable.');
-        const files: Record<string, Uint8Array> = {};
-        try {
-          eng.mount(gpuCanvas);
-          for (let i = 0; i < totalFrames; i++) {
-            if (controller.signal.aborted) throw new DOMException('Cancelled', 'AbortError');
-            const compTime = compositionTime(i, videoFps, rangeStart, rangeEnd, totalFrames, rangeMode);
-            const p = applyTracks(snapshot.params, snapshot.tracks, compTime);
-            eng.render({
-              width, height, dpr: 1, time: compTime * p.speed, dt: 1 / videoFps, frame: i, playing: true,
-              pointer: pointerAtTime(snapshot.interactionLog, compTime),
-              params: { ...p, transparent: canAlpha && bgMode === 'transparent' },
-              raster: snapshot.raster, quality: 'high',
-            });
-            const blob = await new Promise<Blob | null>((res) => gpuCanvas.toBlob(res, 'image/png'));
-            if (!blob) throw Error('PNG encoding failed');
-            files[`frame-${String(i + 1).padStart(5, '0')}.png`] = new Uint8Array(await blob.arrayBuffer());
-            setProgress({ current: i + 1, total: totalFrames });
-          }
-          trigger(new Blob([zipSync(files, { level: 0 }) as BlobPart], { type: 'application/zip' }), `${safeName}.zip`);
-        } finally {
-          eng.dispose();
-        }
-        return;
-      }
-
-      // SVG / JPEG / WebP sequence ZIP
+      // SVG / JPEG / WebP sequence ZIP fallback
       if (format === 'svg-sequence' || format === 'jpeg-sequence' || format === 'webp-sequence') {
         const { zipSync } = await import('fflate');
         const controller = new AbortController();
@@ -792,7 +661,7 @@ export default function ExportStudio({
         const c = document.createElement('canvas');
         c.width = width;
         c.height = height;
-        const ctx = c.getContext('2d')!;
+        const ctx = c.getContext('2d', { alpha: format === 'webp-sequence' })!;
         const eng = isLive ? await createLiveEngine(activeTool) : null;
         if (eng) eng.mount(c);
         try {
@@ -802,23 +671,28 @@ export default function ExportStudio({
             const p = applyTracks(snapshot.params, snapshot.tracks, compTime);
             const idxName = `frame-${String(i + 1).padStart(5, '0')}`;
             if (format === 'svg-sequence' && draw) {
-              const svg = framed(draw(p, compTime * p.speed, snapshot.raster), width, height, fit, effectiveBg);
+              const svg = framed(draw(p, compTime * (p.speed ?? 1), snapshot.raster), width, height, fit, effectiveBg);
+              if (/<image\b/i.test(svg)) throw Error('Scene contains raster elements and cannot export as pure SVG sequence.');
               files[`${idxName}.svg`] = enc.encode(svg);
             } else {
               if (eng) {
                 eng.render({
-                  width, height, dpr: 1, time: compTime * p.speed, dt: 1 / videoFps, frame: i, playing: true,
+                  width, height, dpr: 1, time: compTime * (p.speed ?? 1), dt: 1 / videoFps, frame: i, playing: true,
                   pointer: pointerAtTime(snapshot.interactionLog, compTime),
-                  params: { ...p, transparent: false }, raster: snapshot.raster, quality: 'high',
+                  params: { ...p, transparent: format === 'webp-sequence' && canAlpha && bgMode === 'transparent' },
+                  raster: snapshot.raster, quality: 'high',
                 });
               } else if (draw) {
-                const svg = framed(draw(p, compTime * p.speed, snapshot.raster), width, height, fit, effectiveBg ?? matteColor);
+                const svg = framed(draw(p, compTime * (p.speed ?? 1), snapshot.raster), width, height, fit, effectiveBg ?? matteColor);
                 const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
                 try {
                   const img = new Image();
                   await new Promise<void>((res, rej) => { img.onload = () => res(); img.onerror = () => rej(Error('Sequence frame failed')); img.src = url; });
-                  ctx.fillStyle = effectiveBg ?? matteColor;
-                  ctx.fillRect(0, 0, width, height);
+                  ctx.clearRect(0, 0, width, height);
+                  if (format === 'jpeg-sequence' || !canAlpha || bgMode !== 'transparent') {
+                    ctx.fillStyle = effectiveBg ?? matteColor;
+                    ctx.fillRect(0, 0, width, height);
+                  }
                   ctx.drawImage(img, 0, 0, width, height);
                 } finally {
                   URL.revokeObjectURL(url);
@@ -832,6 +706,7 @@ export default function ExportStudio({
             }
             setProgress({ current: i + 1, total: totalFrames });
           }
+          if (controller.signal.aborted) throw new DOMException('Cancelled', 'AbortError');
           trigger(new Blob([zipSync(files, { level: 0 }) as BlobPart], { type: 'application/zip' }), `${safeName}.zip`);
         } finally {
           eng?.dispose();
@@ -891,7 +766,7 @@ export default function ExportStudio({
           <div className="export-stage-head">
             <span className="mono">{width} × {height} · {format.toUpperCase()}</span>
             <span className={`export-loop-note${isPeriodic ? '' : ' warn'}`}>
-              {isPeriodic ? 'Verified periodic 10s loop' : 'Stateful simulation — replay only'}
+              {isPeriodic ? 'Verified periodic loop' : 'Repeat / restart — non-periodic'}
             </span>
           </div>
 
@@ -912,11 +787,19 @@ export default function ExportStudio({
                   playing={false}
                   raster={snapshot?.raster}
                   quality="high"
+                  fit={fit}
                 />
               ) : isLive && snapshot?.capturedFrameDataUrl && isStill ? (
-                <img src={snapshot.capturedFrameDataUrl} alt="Captured scene preview" />
+                <img
+                  src={snapshot.capturedFrameDataUrl}
+                  alt="Captured scene preview"
+                  style={{ objectFit: fit === 'fill' ? 'cover' : fit === 'stretch' ? 'fill' : 'contain' }}
+                />
               ) : isLive ? (
-                <canvas ref={previewCanvasRef} />
+                <canvas
+                  ref={previewCanvasRef}
+                  style={{ objectFit: fit === 'fill' ? 'cover' : fit === 'stretch' ? 'fill' : 'contain' }}
+                />
               ) : outputSvg ? (
                 <div dangerouslySetInnerHTML={{ __html: outputSvg }} />
               ) : (
@@ -986,16 +869,10 @@ export default function ExportStudio({
                 </select>
               </label>
 
-              {format === 'png' && (
-                <label>
-                  Print density (PNG pHYs)
-                  <select value={dpi} onChange={(e) => setDpi(Number(e.target.value))}>
-                    <option value={72}>72 DPI (Screen)</option>
-                    <option value={150}>150 DPI (Draft print)</option>
-                    <option value={300}>300 DPI (High-res print)</option>
-                    <option value={600}>600 DPI (Archival print)</option>
-                  </select>
-                </label>
+              {!vectorCompatible && (
+                <p className="export-hint">
+                  SVG vector export is hidden because this scene includes raster, live shader, type, adjustment, or masked layers.
+                </p>
               )}
 
               {!isJson && (
@@ -1018,16 +895,14 @@ export default function ExportStudio({
                     </label>
                   </div>
 
-                  {!isLive && (
-                    <label>
-                      Framing
-                      <select value={fit} onChange={(e) => setFit(e.target.value as typeof fit)}>
-                        <option value="fit">Fit</option>
-                        <option value="fill">Fill</option>
-                        <option value="stretch">Stretch</option>
-                      </select>
-                    </label>
-                  )}
+                  <label>
+                    Framing
+                    <select value={fit} onChange={(e) => setFit(e.target.value as typeof fit)}>
+                      <option value="fit">Fit</option>
+                      <option value="fill">Fill</option>
+                      <option value="stretch">Stretch</option>
+                    </select>
+                  </label>
 
                   {canAlpha && (
                     <label>
@@ -1046,79 +921,109 @@ export default function ExportStudio({
                       <input type="color" value={matteColor} onChange={(e) => setMatteColor(e.target.value)} />
                     </label>
                   )}
+                </>
+              )}
 
-                  {(format === 'jpeg' || format === 'webp') && (
+              {isVideo && (
+                <p className="export-hint">
+                  {checkingCodec ? 'Checking encoder…' : codec ? `Encoder: ${codec.toUpperCase()}` : 'No compatible encoder for this resolution/FPS.'}
+                </p>
+              )}
+
+              <details className="export-advanced" open={temporal}>
+                <summary style={{ cursor: 'pointer', fontSize: 12, color: 'var(--ink-secondary)', userSelect: 'none', paddingBlock: 4 }}>
+                  Advanced settings
+                </summary>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 10, paddingTop: 8 }}>
+                  {(format === 'png' || format === 'png-sequence') && (
+                    <label>
+                      Print density (PNG pHYs)
+                      <select value={dpi} onChange={(e) => setDpi(Number(e.target.value))}>
+                        <option value={72}>72 DPI (Screen)</option>
+                        <option value={150}>150 DPI (Draft print)</option>
+                        <option value={300}>300 DPI (High-res print)</option>
+                        <option value={600}>600 DPI (Archival print)</option>
+                      </select>
+                    </label>
+                  )}
+
+                  {(format === 'jpeg' || format === 'webp' || format === 'jpeg-sequence' || format === 'webp-sequence') && (
                     <label>
                       Quality <span className="mono">{Math.round(quality * 100)}%</span>
                       <input type="range" min={0.1} max={1} step={0.01} value={quality} onChange={(e) => setQuality(Number(e.target.value))} />
                     </label>
                   )}
-                </>
-              )}
 
-              {temporal && (
-                <>
-                  <div className="export-presets-row">
-                    <button type="button" onClick={() => setVideoDuration(10)}>10s</button>
-                    <button type="button" onClick={() => setVideoDuration(30)}>30s</button>
-                    <button type="button" onClick={() => setVideoDuration(60)}>1m</button>
-                    <button type="button" onClick={() => setVideoDuration(300)}>5m</button>
-                  </div>
+                  {temporal && (
+                    <>
+                      <div className="export-presets-row">
+                        <button type="button" onClick={() => setVideoDuration(10)}>10s</button>
+                        <button type="button" onClick={() => setVideoDuration(30)}>30s</button>
+                        <button type="button" onClick={() => setVideoDuration(60)}>1m</button>
+                        <button type="button" onClick={() => setVideoDuration(300)}>5m</button>
+                      </div>
 
-                  <div className="export-dimensions">
-                    <label>
-                      FPS
-                      <select value={videoFps} onChange={(e) => setVideoFps(Number(e.target.value))}>
-                        {[12, 15, 24, 30, 60].map((f) => (
-                          <option key={f} value={f}>{f}</option>
-                        ))}
-                      </select>
-                    </label>
-                    <label>
-                      Duration (s)
-                      <input type="number" min={0.2} max={600} step={0.5} value={videoDuration} onChange={(e) => setVideoDuration(Number(e.target.value))} />
-                    </label>
-                  </div>
+                      <div className="export-dimensions">
+                        <label>
+                          FPS
+                          <select value={videoFps} onChange={(e) => setVideoFps(Number(e.target.value))}>
+                            {[12, 15, 24, 30, 60].map((f) => (
+                              <option key={f} value={f}>{f}</option>
+                            ))}
+                          </select>
+                        </label>
+                        <label>
+                          Duration (s)
+                          <input type="number" min={0.2} max={600} step={0.5} value={videoDuration} onChange={(e) => setVideoDuration(Number(e.target.value))} />
+                        </label>
+                      </div>
+
+                      <label>
+                        Timing mode
+                        <select value={rangeMode} onChange={(e) => setRangeMode(e.target.value as RangeMode)}>
+                          <option value="repeat">{isPeriodic ? 'Verified periodic loop' : 'Repeat / restart'}</option>
+                          <option value="pingpong">Ping-pong</option>
+                          <option value="stretch">Stretch</option>
+                          <option value="freeze">Freeze last frame</option>
+                        </select>
+                      </label>
+
+                      <div className="export-dimensions">
+                        <label>
+                          Range start (s)
+                          <input type="number" min={0} max={duration} step={0.1} value={rangeStart} onChange={(e) => setRangeStart(Number(e.target.value))} />
+                        </label>
+                        <label>
+                          Range end (s)
+                          <input type="number" min={0.1} max={duration} step={0.1} value={rangeEnd} onChange={(e) => setRangeEnd(Number(e.target.value))} />
+                        </label>
+                      </div>
+
+                      {isVideo && (
+                        <label>
+                          Bitrate (Mbps)
+                          <select value={bitrate} onChange={(e) => setBitrate(Number(e.target.value))}>
+                            <option value={4}>4 Mbps</option>
+                            <option value={8}>8 Mbps</option>
+                            <option value={16}>16 Mbps</option>
+                            <option value={24}>24 Mbps</option>
+                          </select>
+                        </label>
+                      )}
+                    </>
+                  )}
 
                   <label>
-                    Timing mode
-                    <select value={rangeMode} onChange={(e) => setRangeMode(e.target.value as RangeMode)}>
-                      <option value="repeat">{isPeriodic ? 'Periodic loop' : 'Restart loop'}</option>
-                      <option value="pingpong">Ping-pong</option>
-                      <option value="stretch">Stretch</option>
-                      <option value="freeze">Freeze last frame</option>
-                    </select>
+                    Filename
+                    <input value={filename} maxLength={100} onChange={(e) => setFilename(e.target.value)} />
                   </label>
-
-                  {isVideo && (
-                    <label>
-                      Bitrate (Mbps)
-                      <select value={bitrate} onChange={(e) => setBitrate(Number(e.target.value))}>
-                        <option value={4}>4 Mbps</option>
-                        <option value={8}>8 Mbps</option>
-                        <option value={16}>16 Mbps</option>
-                        <option value={24}>24 Mbps</option>
-                      </select>
-                    </label>
-                  )}
-
-                  {isVideo && (
-                    <p className="export-hint">
-                      {checkingCodec ? 'Checking encoder…' : codec ? `Encoder: ${codec.toUpperCase()}` : 'No compatible encoder for this resolution/FPS.'}
-                    </p>
-                  )}
-                </>
-              )}
-
-              <label>
-                Filename
-                <input value={filename} maxLength={100} onChange={(e) => setFilename(e.target.value)} />
-              </label>
+                </div>
+              </details>
             </fieldset>
 
             {!validDims && <p className="export-alert" role="alert">Dimensions must be 64–{Math.min(4096, maxTex)} px (max 16 MP).</p>}
-            {isGif && !validGif && <p className="export-alert" role="alert">GIF supports up to 1024 px and 150 frames.</p>}
-            {isSequence && !validSequence && <p className="export-alert" role="alert">PNG ZIP supports up to 2048 px and 120 frames.</p>}
+            {isGif && !validGif && <p className="export-alert" role="alert">GIF supports up to {EXPORT_LIMITS.gif.maxDimension} px and {EXPORT_LIMITS.gif.maxFrames} frames.</p>}
+            {isSequence && !validSequence && <p className="export-alert" role="alert">ZIP sequences support up to {EXPORT_LIMITS.sequence.maxDimension} px and {EXPORT_LIMITS.sequence.maxFrames} frames.</p>}
             {error && <p className="export-alert" role="alert">{error}</p>}
           </div>
 
@@ -1162,91 +1067,83 @@ export default function ExportStudio({
               className="ui-btn"
               disabled={!validExport || isJson}
               onClick={() => {
+                // Capture an immutable snapshot at enqueue time so later inspector edits never affect this job!
                 const safeName = filename.trim().replace(/[^a-z0-9._-]+/gi, '-').replace(/^\.+/, '') || 'kairo-artwork';
+                const frozenSvg = outputSvg;
+                const frozenSnapshot = snapshot ? structuredClone(snapshot) : null;
+                const frozenCompositor = compositorInput ? structuredClone(compositorInput) : null;
+                const frozenSpec: Omit<UnifiedExportSpec, 'signal' | 'progress'> | null = frozenCompositor
+                  ? {
+                      projectId: snapshot?.projectId,
+                      sceneId: snapshot?.sceneId,
+                      scene: frozenCompositor,
+                      sourceWidth: frozenCompositor.width,
+                      sourceHeight: frozenCompositor.height,
+                      format: format as UnifiedExportSpec['format'],
+                      width,
+                      height,
+                      fit,
+                      dpi,
+                      quality,
+                      fps: videoFps,
+                      duration: videoDuration,
+                      stillTime: frame / fps,
+                      stillFrame: frame,
+                      rangeStart,
+                      rangeEnd,
+                      loopMode:
+                        rangeMode === 'repeat'
+                          ? isPeriodic
+                            ? 'periodic'
+                            : 'restart'
+                          : rangeMode === 'pingpong'
+                          ? 'pingpong'
+                          : rangeMode === 'stretch'
+                          ? 'stretch'
+                          : 'freeze',
+                      bitrateMbps: bitrate,
+                      transparent: canAlpha && (bgMode === 'transparent' || (bgMode === 'original' && Boolean(snapshot?.params.transparent))),
+                      matteColor: effectiveBg ?? matteColor,
+                      codec,
+                      raster: snapshot?.raster,
+                      interactionLog: snapshot?.interactionLog ? structuredClone(snapshot.interactionLog) : undefined,
+                    }
+                  : null;
+                const frozenEffectiveBg = effectiveBg;
+                const frozenFormat = format;
+                const frozenFrames = temporal ? totalFrames : 1;
+
                 renderQueue.enqueue({
                   name: snapshot?.sceneName ?? info.name,
-                  format: format.toUpperCase(),
+                  format: frozenFormat.toUpperCase(),
                   dimensions: `${width}×${height}`,
-                  filename: `${safeName}.${format === 'jpeg' ? 'jpg' : format.includes('sequence') ? 'zip' : format === 'animated-svg' ? 'svg' : format}`,
-                  total: temporal ? totalFrames : 1,
+                  filename: `${safeName}.${frozenFormat === 'jpeg' ? 'jpg' : frozenFormat.includes('sequence') ? 'zip' : frozenFormat === 'animated-svg' ? 'svg' : frozenFormat}`,
+                  total: frozenFrames,
                   run: async ({ signal, progress: report }) => {
-                    report(0, temporal ? totalFrames : 1, 'Rendering');
-                    if (format === 'svg' && outputSvg) {
+                    report(0, frozenFrames, 'Rendering');
+                    if (frozenFormat === 'svg' && frozenSvg) {
                       report(1, 1, 'Complete');
-                      return new Blob([outputSvg], { type: 'image/svg+xml' });
+                      return new Blob([frozenSvg], { type: 'image/svg+xml' });
                     }
-                    if (format === 'animated-svg' && snapshot) {
-                      const s = await buildAnimatedSvg({ params: snapshot.params, width, height, duration: videoDuration, fps: videoFps, background: effectiveBg, fit });
-                      report(totalFrames, totalFrames, 'Complete');
-                      return new Blob([s], { type: 'image/svg+xml' });
-                    }
-                    if (useCompositor && compositorInput && format !== 'svg-sequence') {
-                      return runUnifiedSceneExport({
-                        scene: compositorInput,
-                        format: format as Parameters<typeof runUnifiedSceneExport>[0]['format'],
-                        width,
-                        height,
-                        dpi,
-                        quality,
-                        fps: videoFps,
-                        duration: videoDuration,
-                        rangeStart,
-                        rangeEnd,
-                        loopMode: rangeMode === 'repeat' ? 'periodic' : rangeMode === 'pingpong' ? 'pingpong' : rangeMode === 'stretch' ? 'stretch' : 'freeze',
-                        bitrateMbps: bitrate,
-                        transparent: canAlpha && bgMode === 'transparent',
-                        matteColor: effectiveBg ?? matteColor,
-                        codec,
-                        raster: snapshot?.raster,
-                        interactionLog: snapshot?.interactionLog,
-                        signal,
-                        progress: report,
+                    if (frozenFormat === 'animated-svg' && frozenSnapshot) {
+                      const res = await buildAnimatedSvg({
+                        params: frozenSnapshot.params,
+                        tracks: frozenSnapshot.tracks,
+                        width: frozenSpec?.width ?? width,
+                        height: frozenSpec?.height ?? height,
+                        duration: frozenSpec?.duration ?? videoDuration,
+                        rangeStart: frozenSpec?.rangeStart ?? rangeStart,
+                        rangeEnd: frozenSpec?.rangeEnd ?? rangeEnd,
+                        loopMode: frozenSpec?.loopMode ?? 'restart',
+                        fps: frozenSpec?.fps ?? videoFps,
+                        background: frozenEffectiveBg,
+                        fit: frozenSpec?.fit ?? fit,
                       });
+                      report(frozenFrames, frozenFrames, 'Complete');
+                      return new Blob([res.svg], { type: 'image/svg+xml' });
                     }
-                    if (isStill && snapshot && compositorInput) {
-                      return runUnifiedSceneExport({
-                        scene: compositorInput,
-                        format: format as 'png' | 'jpeg' | 'webp',
-                        width,
-                        height,
-                        dpi,
-                        quality,
-                        fps: videoFps,
-                        duration: videoDuration,
-                        rangeStart: frame / fps,
-                        rangeEnd: rangeEnd,
-                        loopMode: 'freeze',
-                        bitrateMbps: bitrate,
-                        transparent: canAlpha && bgMode === 'transparent',
-                        matteColor: effectiveBg ?? matteColor,
-                        raster: snapshot.raster,
-                        interactionLog: snapshot.interactionLog,
-                        signal,
-                        progress: report,
-                      });
-                    }
-                    if ((isGif || isVideo || isSequence) && compositorInput && format !== 'svg-sequence') {
-                      return runUnifiedSceneExport({
-                        scene: compositorInput,
-                        format: format as Parameters<typeof runUnifiedSceneExport>[0]['format'],
-                        width,
-                        height,
-                        dpi,
-                        quality,
-                        fps: videoFps,
-                        duration: videoDuration,
-                        rangeStart,
-                        rangeEnd,
-                        loopMode: rangeMode === 'repeat' ? 'periodic' : rangeMode === 'pingpong' ? 'pingpong' : rangeMode === 'stretch' ? 'stretch' : 'freeze',
-                        bitrateMbps: bitrate,
-                        transparent: canAlpha && bgMode === 'transparent',
-                        matteColor: effectiveBg ?? matteColor,
-                        codec,
-                        raster: snapshot?.raster,
-                        interactionLog: snapshot?.interactionLog,
-                        signal,
-                        progress: report,
-                      });
+                    if (frozenSpec && frozenFormat !== 'svg-sequence') {
+                      return runUnifiedSceneExport({ ...frozenSpec, signal, progress: report });
                     }
                     throw Error('Use the main Download button for this format.');
                   },

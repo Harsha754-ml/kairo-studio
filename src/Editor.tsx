@@ -15,12 +15,14 @@ import {
   getActiveLayer,
   getActiveScene,
   LOOP_MODES,
+  makeId,
   parseImportedProject,
   serializeProjectV3,
   type BlendMode,
   type LoopMode,
   type SceneDimensions,
 } from './projectModel';
+import { loadAsset, saveAsset } from './assets/assetStore';
 import {
   loadProjectById,
   migrateLegacyProjectsOnce,
@@ -492,11 +494,66 @@ export default function Editor({
       }
       sessionRaster = { width: c.width, height: c.height, data: gray };
       setRaster(sessionRaster);
-      setNotice('Image loaded locally.');
+      const assetId = makeId('ast');
+      await saveAsset({
+        id: assetId,
+        name: f.name,
+        kind: 'image',
+        mime: f.type,
+        blob: f,
+        size: f.size,
+        width: c.width,
+        height: c.height,
+        createdAt: Date.now(),
+      });
+      updateLayer(layer.id, { mediaAssetId: assetId });
+      setNotice('Image saved locally to project assets.');
     } catch {
-      setNotice('Could not read image.');
+      setNotice('Could not read or store image.');
     }
   };
+
+  // Rehydrate persisted layer image raster when switching projects/layers or reloading
+  useEffect(() => {
+    const assetId = layer.mediaAssetId;
+    if (!assetId) return;
+    let active = true;
+    loadAsset(assetId)
+      .then(async (asset) => {
+        if (!active || !asset || asset.kind !== 'image') return;
+        const bitmap = await createImageBitmap(asset.blob);
+        if (!active) {
+          bitmap.close();
+          return;
+        }
+        const scale = Math.min(72 / bitmap.width, 72 / bitmap.height);
+        const c = document.createElement('canvas');
+        c.width = Math.max(1, Math.round(bitmap.width * scale));
+        c.height = Math.max(1, Math.round(bitmap.height * scale));
+        const ctx = c.getContext('2d');
+        if (!ctx) {
+          bitmap.close();
+          return;
+        }
+        ctx.drawImage(bitmap, 0, 0, c.width, c.height);
+        bitmap.close();
+        const rgba = ctx.getImageData(0, 0, c.width, c.height).data;
+        const gray = new Uint8Array(c.width * c.height);
+        for (let i = 0; i < gray.length; i++) {
+          gray[i] = Math.round(rgba[i * 4] * 0.2126 + rgba[i * 4 + 1] * 0.7152 + rgba[i * 4 + 2] * 0.0722);
+        }
+        if (active) {
+          sessionRaster = { width: c.width, height: c.height, data: gray };
+          setRaster(sessionRaster);
+        }
+      })
+      .catch(() => {
+        if (active) setNotice('Referenced layer image is missing from local storage.');
+      });
+    return () => {
+      active = false;
+    };
+  }, [layer.id, layer.mediaAssetId]);
 
   const openExport = async () => {
     setPlaying(false);

@@ -240,7 +240,6 @@ export class SceneCompositor {
         foreground: resolvedParams.foreground,
         secondary: resolvedParams.secondary,
         background: resolvedParams.background,
-        transparent: true,
         fill: resolvedParams.fill,
         count: resolvedParams.count,
         spacing: resolvedParams.spacing,
@@ -251,6 +250,7 @@ export class SceneCompositor {
         rotation: 0,
         seed: resolvedParams.seed,
         ...(layer.typeConfig ?? {}),
+        transparent: true,
       };
       renderTypeScene(ctx, w, h, tc, args.time, args.pointer);
       return c;
@@ -350,7 +350,7 @@ export class SceneCompositor {
         width: w,
         height: h,
         dpr: 1,
-        time: args.time * (resolvedParams.speed || 1),
+        time: args.time * (resolvedParams.speed ?? 1),
         dt: args.dt,
         frame: args.frame,
         playing: args.playing,
@@ -364,13 +364,13 @@ export class SceneCompositor {
         const sctx = s.getContext('2d')!;
         sctx.clearRect(0, 0, w, h);
         sctx.drawImage(c, 0, 0);
-        applyMaterialOverlay(sctx, w, h, resolvedParams, args.time * resolvedParams.speed);
+        applyMaterialOverlay(sctx, w, h, resolvedParams, args.time * (resolvedParams.speed ?? 1));
         return s;
       }
       return c;
     }
 
-    return this.rasterizeSvgLayer(layer, resolvedParams, w, h, args.time * (resolvedParams.speed || 1), args.raster);
+    return this.rasterizeSvgLayer(layer, resolvedParams, w, h, args.time * (resolvedParams.speed ?? 1), args.raster);
   }
 
   /**
